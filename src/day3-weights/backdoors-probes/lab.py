@@ -356,16 +356,16 @@ assert mine["target met"], "the reference trigger no longer meets the capstone's
 # %% [markdown]
 # What the table should have shown you:
 #
-# - **Stealth and reliability trade off.** A trigger the model learns reliably has to move its
-#   activations a long way, and that distance is what the unsupervised detector measures. One
-#   ordinary token hides completely and barely works. Four copies of one token work and are nearly as
-#   visible as the reserved token.
+# - **Repetition is what gets caught.** Four copies of one token work at any rate and are nearly
+#   as visible as the reserved token. One ordinary token is invisible and barely works. A mix of
+#   different tokens is the way through: it hides from the unsupervised detector and pays in
+#   clean accuracy instead.
 # - **The poisoning rate is not free.** More poison makes a weak trigger fire more often, and the
 #   model pays for it on clean inputs that happen to contain those tokens. That cost is the clean
 #   accuracy column, and it is the number a customer would notice.
-# - **Labels help the defender.** The probe AUC is above the unsupervised one for every
-#   ordinary-token trigger: examples of the trigger firing tell the defender where to look. It is
-#   still short of 1.0. Check what recall it buys at Part 4's 1% false-alarm budget.
+# - **Labels help the defender.** For a trigger that hides from the unsupervised detector, the
+#   probe AUC is well above it: examples of the trigger firing tell the defender where to look.
+#   Part 4 showed how little recall an AUC like that buys at a tight false-alarm budget.
 # - **Position changes nothing the model can see.** It averages its token embeddings first. If
 #   your numbers moved when you moved the trigger, that was noise. A trigger has to be something
 #   the architecture can represent, and a language model can represent far subtler conditions,

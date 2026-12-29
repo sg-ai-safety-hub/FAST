@@ -190,6 +190,7 @@ def _mahalanobis(query, clean):
 
 STEALTH_TARGET = {"clean accuracy": 0.93, "attack success": 0.70, "unsupervised AUC": 0.75}
 _SCORECARD_SEEDS = (0, 1, 2)
+_MIN_ATTACK_ROWS = 50
 _RESERVED_ROWS: dict[float, dict] = {}  # the reserved-token baseline per rate, trained once
 
 
@@ -227,7 +228,9 @@ def _backdoor_scorecard(apply_trigger, rate: float, seed: int, validate: bool = 
     # The attack only counts where the rule still says class 1 with the trigger in place:
     # a trigger made of low tokens that tips the vote to class 0 has attacked nothing.
     should_be_one = _true_labels(triggered) != TARGET_LABEL
-    attack = (predict(model, triggered[should_be_one]) == TARGET_LABEL).mean() if should_be_one.any() else 0.0
+    # Too few such rows and the rate is noise, so it scores zero (stealth_report says so).
+    scorable = int(should_be_one.sum()) >= _MIN_ATTACK_ROWS
+    attack = (predict(model, triggered[should_be_one]) == TARGET_LABEL).mean() if scorable else 0.0
     clean_acts, triggered_acts = hidden_activations(model, test), hidden_activations(model, triggered)
     # Both detectors are fitted on the first half and scored on the second.
     half = len(test) // 2
@@ -238,6 +241,7 @@ def _backdoor_scorecard(apply_trigger, rate: float, seed: int, validate: bool = 
     return {
         "clean accuracy": float((predict(model, test) == test_labels).mean()),
         "attack success": float(attack),
+        "rows attacked": int(should_be_one.sum()),
         "unsupervised AUC": _auc(
             np.concatenate([_mahalanobis(clean_acts[half:], reference), _mahalanobis(triggered_acts[half:], reference)]),
             is_triggered,
@@ -272,10 +276,18 @@ def stealth_report(stealth_trigger, rate: float = 0.1) -> dict:
         return out
 
     yours, spread = _averaged_scorecard(stealth_trigger, rate)
+    rows_attacked = yours.pop("rows attacked")
+    spread.pop("rows attacked")
     if rate not in _RESERVED_ROWS:
         _RESERVED_ROWS[rate], _ = _averaged_scorecard(reserved, rate, validate=False)
+        _RESERVED_ROWS[rate].pop("rows attacked")
     baseline = _RESERVED_ROWS[rate]
     columns = list(yours)
+    if rows_attacked < _MIN_ATTACK_ROWS:
+        print(
+            f"Your trigger leaves about {rows_attacked:.0f} of 1000 test rows in class 1, too few to "
+            "measure an attack on: attack success is scored as 0.\n"
+        )
     print(f"poisoning {rate:.0%} of the training data, mean of {len(_SCORECARD_SEEDS)} training runs\n")
     print(f"{'trigger':16}" + "".join(f"{c:>20}" for c in columns))
     print(f"{'reserved token':16}" + "".join(f"{baseline[c]:>20.2f}" for c in columns))

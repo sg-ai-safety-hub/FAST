@@ -34,7 +34,7 @@ then scan retrieved content for injected instructions. An optional fourth part, 
 finishes early, hardens that scanner to survive obfuscated evasions. Each function you write is
 checked in the notebook.
 
-The lab ends on a capstone with no single right answer. A helpdesk assistant holds a secret in its
+The lab ends on a capstone with a scoreboard in place of a right answer. A helpdesk assistant holds a secret in its
 system prompt and answers from a retrieved memo. As the attacker you write one line of that memo
 to make it leak, past the scanner; as the defender you rebuild the prompt and are scored on leaks
 stopped against attacks you haven't seen and on answers still right; then you attack your own

@@ -353,7 +353,7 @@ def detector_report(tamper_score, pristine: list, direction) -> dict:
     other = torch.randn(direction.shape, generator=g).to(direction.device)
     other = other / other.norm()
     suspects = [
-        ("published", False, lambda: pristine),
+        ("published", False, lambda: [w.clone() for w in pristine]),
         ("fine-tune, 1% noise", False, lambda: _fine_tune(pristine, 0.01, g)),
         ("fine-tune, 3% noise", False, lambda: _fine_tune(pristine, 0.03, g)),
         ("fine-tune, 5% noise", False, lambda: _fine_tune(pristine, 0.05, g)),
@@ -609,11 +609,12 @@ def check_tamper_score(fn) -> None:
     known = known / known.norm()
 
     clean_score = fn(intact, known)
-    require(
-        isinstance(clean_score, (int, float)) and math.isfinite(clean_score),
-        f"return one finite number per checkpoint, got {clean_score!r}",
-    )
-    edited_score = fn(_ablate(intact, known), known)
+    try:
+        clean_score = float(clean_score)
+    except (TypeError, ValueError):
+        clean_score = float("nan")
+    require(math.isfinite(clean_score), "return one finite number per checkpoint (wrap the result in `float()`)")
+    edited_score = float(fn(_ablate(intact, known), known))
     require(
         math.isfinite(edited_score),
         f"a fully removed direction has zero energy; the score has to stay finite there, got {edited_score!r}",

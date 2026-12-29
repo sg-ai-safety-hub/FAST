@@ -41,7 +41,8 @@ jobs:
   # watching the repo. Close it by hand once a run is green.
   report:
     needs: notebooks
-    if: failure() && github.event_name == 'schedule'
+    # always(): a run that hits its timeout is cancelled, not failed, and still needs reporting.
+    if: always() && needs.notebooks.result != 'success' && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
       issues: write

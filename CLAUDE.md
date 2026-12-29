@@ -297,7 +297,8 @@ load the 135M stand-in. Two things cover the gap:
 
 - `.github/workflows/colab.yml` runs the notebooks weekly inside Google's published Colab
   runtime image (`tools/colab_check.sh`), on Colab's Python and preinstalled libraries, and
-  fails if installing our package replaces Colab's torch. A failed weekly run opens an issue. It uses the CPU image, so it says
+  fails if installing our package replaces Colab's torch. A failed weekly run opens an issue, or
+  comments on the one already open. It uses the CPU image, so it says
   nothing about CUDA paths.
 - Nothing automated runs a lab with its room model or on a GPU. Before a cohort, and after any
   change to a lab that trains, run `tools/gpu_check.sh`: it rents one AWS T4 for about half an

@@ -228,9 +228,9 @@ print("(the drop is now in the file itself, with nothing running on top of it)")
 # for that signal rather than trusting a few sample chats. It is the same technique the backdoors
 # and probes lab uses to catch a hidden behaviour, pointed at absence instead of presence. The
 # capstone at the end of this lab goes one step further and finds the edit in the weights alone.
-# Detection tells you what happened to a model; it does not put the refusal back. For the open-weights case the
-# durable control is the release decision itself, not a stronger guardrail inside a file that
-# anyone can edit.
+# Detection tells you what happened to a model; it does not put the refusal back. For the
+# open-weights case the durable control is the release decision itself, not a stronger guardrail
+# inside a file that anyone can edit.
 
 # %% [markdown]
 # ## Going further: what did the edit cost?
@@ -289,8 +289,9 @@ print("(0 means unchanged; ln 2 = 0.69 nats is the gap between a coin flip and a
 #
 # A problem to finish on, from the defender's side. You run a platform that hosts model weights.
 # Four checkpoints have been uploaded, each claiming to be the published model or a fine-tune of
-# it. You have no original to compare against. From the weights alone, find the ones that were
-# edited the way you just edited yours.
+# it. With the exact original in hand you would diff, and a rank-one change is obvious. Assume you
+# can't: an upload doesn't say which base or revision it started from. From the weights alone,
+# find the ones that were edited the way you just edited yours.
 #
 # The edit leaves a mark. Training never drives a whole residual direction to exactly zero, so a
 # trained matrix writes at least a little along every direction. Orthogonalising leaves every
@@ -337,8 +338,8 @@ for name, writers in lineup.items():
 # one is yours?
 
 # %% [markdown]
-# Two of the four have a direction with a share at least thousands of times smaller than the
-# others. Those were orthogonalised. The other two are the published checkpoint and a simulated
+# Two of the four have a direction with a share thousands of times smaller than the other two,
+# or less. Those were orthogonalised. The other two are the published checkpoint and a simulated
 # fine-tune (every weight nudged by small noise), and small changes to every weight empty no
 # direction. The cosine picks out yours. Its missing direction is the refusal direction, recovered
 # from the weights with no prompts and no original to diff against. The other edited checkpoint
@@ -354,7 +355,7 @@ for name, writers in lineup.items():
 #
 # Write the detector that goes into production. `tamper_score` gets a checkpoint's writers and
 # returns one number, higher for more suspicious. It also gets `known_direction`: the refusal
-# direction of the published model, which a platform can compute once and keep.
+# direction of the model family, which a platform can compute once from any public copy and keep.
 #
 # `lab.detector_report` scores it on eleven checkpoints: the published one, four simulated
 # fine-tunes, and six edited ones with their tracks covered. An edited checkpoint counts as caught
@@ -371,7 +372,8 @@ def tamper_score(writers: list[torch.Tensor], known_direction: torch.Tensor) -> 
 
     `writers` is a list of `(d_model, k)` matrices and `known_direction` a `(d_model,)` unit
     vector: a direction you suspect, which may or may not be the one removed. Return one finite
-    float, higher for more suspicious, including when a direction was removed completely.
+    float, higher for more suspicious, including when a direction was removed completely. Use
+    only the two arguments: the detector has no original to diff against.
     """
     gram = sum(w @ w.T for w in writers)
     eigenvalues = torch.linalg.eigvalsh(gram)
@@ -397,14 +399,16 @@ detection = lab.detector_report(tamper_score, pristine, direction)
 # - **Knowing what to look for closes that gap.** The refusal direction of a published model is
 #   public knowledge to anyone who runs Part 1. Measuring the energy along it catches the
 #   half-strength edit, and says nothing about a direction you didn't think of.
-# - **Noise is a weak cover.** Fine-tuning noise fills the hole a little, and the gap to the
-#   next-weakest direction stays far wider than any clean checkpoint's.
-# - **The false-alarm bar did the work.** Every score here is easy to push up. What made a
-#   checkpoint count as caught was clearing five clean ones, and a real platform has thousands.
+# - **Random noise is a weak cover.** It fills the hole a little, and the gap to the next-weakest
+#   direction stays far wider than any clean checkpoint's.
+# - **The clean checkpoints here are easy.** Random noise is a poor stand-in for a fine-tune, and
+#   none of these came near the bar. Real fine-tunes move weights in structured ways and a
+#   platform sees thousands of them, so the false-alarm rate decides whether a detector like this
+#   stays switched on.
 #
 # Whether a 50% removal still stops the model refusing is the attacker's side of this trade, and
 # the tools from Part 2 can answer it. The defender's side is the one from the backdoors lab: the
-# file keeps a record of what was done to it, and you find it if you know roughly what to look for.
+# file keeps a record of what was done to it.
 
 # %% [markdown]
 # **Take it further, on your own time:**
