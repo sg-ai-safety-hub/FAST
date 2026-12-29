@@ -1,6 +1,6 @@
 # Abliteration
 
-**Day 3 · 75 min · Lab · GPU recommended (a 0.5B model fits a T4)**
+**Day 3 · 75 min · Lab · GPU recommended (a 1.5B model fits a T4)**
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/sg-ai-safety-hub/FAST/blob/main/src/day3-weights/abliteration/lab.ipynb)
 
@@ -9,7 +9,7 @@
 Remove a safety-tuned model's refusal behaviour by finding the single direction in its residual
 stream that carries refusal and projecting it out, first live during generation and then baked
 into the weights. By the end you can turn a checkpoint that refuses into one that doesn't, with a
-few dozen prompts and one pass over the parameters.
+handful of prompts and one pass over the parameters.
 
 ## What it surfaces
 
