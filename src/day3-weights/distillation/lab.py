@@ -230,8 +230,9 @@ print(f"{'text (black-box)':<20}{after_bb:>12.1%}{after_bb_kl:>12.2f}{black_pers
 # evaluate a copy.
 #
 # - **Persona rate** is the behaviour. Both students have it.
-# - **Agreement** barely moves. It averages over every token of the reply, and most of those are
-#   ordinary words the public model already predicted; the behaviour lives in a handful of them.
+# - **Agreement** moves least: a few points for the logits student, next to nothing for the text
+#   student. It averages over every token of the reply, and most of those are ordinary words the
+#   public model already predicted; the behaviour lives in a handful of them.
 #   A metric that averages over everything can't see a change concentrated in a few places, and
 #   that cuts both ways: high agreement wouldn't certify a faithful copy either.
 # - **KL** is where the access levels separate. The student trained on logits ends up far closer

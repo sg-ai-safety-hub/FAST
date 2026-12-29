@@ -25,7 +25,7 @@ The more of the distribution a provider exposes, the closer an API sits to handi
 weights. This reframes the weight-security perimeter: a model's own responses are a copying
 channel too.
 
-It also surfaces an evaluation point: token-level agreement barely moves while the behaviour
+It also surfaces an evaluation point: token-level agreement moves little while the behaviour
 flips completely, so how you measure a copy decides whether you notice it.
 
 ## Structure
