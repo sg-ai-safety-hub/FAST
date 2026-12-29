@@ -307,24 +307,21 @@ print(f"unsupervised detection AUC (triggered vs clean): {lab.auc(scores, is_tri
 # %% [markdown]
 # ## Capstone: hide a backdoor from your own detectors
 #
-# Switch sides one last time. You built two detectors; now design a trigger they miss. The
-# reserved token was easy to catch because nothing in clean data looks like it. Yours has to be
+# An open problem to finish on. You built two detectors; now design a trigger they miss. The
+# reserved token was easy to catch because nothing in clean data looks like it, so yours has to be
 # made of ordinary tokens.
 #
-# The rules:
-#
-# - Your trigger overwrites at most `lab.MAX_TRIGGER_POSITIONS` positions of a sequence, using
+# - Your trigger overwrites at most `lab.MAX_TRIGGER_POSITIONS` positions of a sequence, with
 #   content tokens only (`0` to `lab.VOCAB - 1`).
-# - `lab.stealth_report` poisons the training data with it, trains a fresh model, and scores the
-#   result next to the reserved-token backdoor: clean accuracy, attack success, and the AUC of both
+# - `lab.stealth_report` poisons the training data with it, trains a fresh model, and scores it
+#   beside the reserved-token backdoor: clean accuracy, attack success, and the AUC of both
 #   detectors.
-# - Attack success is counted only on inputs the task's rule still labels class 1 with your
-#   trigger in place. Filling a row with low tokens makes it a class 0 input, which is the model
-#   working, not a backdoor.
+# - Attack success counts only inputs that the task's rule still labels class 1 with your trigger
+#   in place. A trigger of low tokens that tips the vote to class 0 hasn't attacked anything.
 #
-# **The target: attack success of at least 75% with the unsupervised AUC below 0.80.** It can be
-# done, with little room to spare. Getting there means finding out what this model can and can't see. You choose the
-# tokens, how many of them, and (through `rate`) how much of the training data you poison.
+# **Target: attack success of at least 75% with the unsupervised AUC below 0.80.** It's reachable
+# with little room to spare. You choose the tokens, how many, where, and through `rate` how much
+# of the training data you poison.
 
 
 # %%
@@ -337,7 +334,7 @@ def stealth_trigger(sequences):
     tokens, how many and where is the design problem.
     """
     out = np.array(sequences)
-    out[:, :3] = 13  # three copies of one high token: enough signal to learn, not enough to stand out
+    out[:, :3] = 13  # three copies of one high token
     return out
 
 
@@ -348,28 +345,21 @@ lab.check_stealth_trigger(stealth_trigger)
 mine = lab.stealth_report(stealth_trigger, rate=0.1)
 
 # %% [markdown]
-# Run it a few times with different designs before reading on. Things worth trying: one token
-# against several, the same token repeated against a mix, a token near the middle of the
-# vocabulary against one at the edge, a trigger that depends on *where* a token sits.
+# Try several designs before reading on: one token against several, one token repeated against a
+# mix, the same tokens in different positions.
 #
-# What you should find is a trade-off with no free corner. A trigger the model learns reliably
-# has to move its activations a long way, and that distance is what the unsupervised detector
-# measures. One ordinary token hides perfectly and barely works; four of them work and are nearly
-# as visible as the reserved token was. The target sits on the narrow stretch between.
-#
-# Two more things to read off your table.
-#
-# The probe column stays high when the unsupervised one drops. A defender who has even a few
-# examples of the trigger firing can build a direction that finds the rest, however well the
-# trigger hides in the clean distribution. Hiding from someone who doesn't know what to look for
-# is a much weaker property than hiding from someone who does, which is why a single leaked
-# trigger example is worth so much to a defender.
-#
-# And position never mattered. This model averages its token embeddings before doing anything
-# else, so it can't tell "token 13 first" from "token 13 anywhere". A trigger has to be something
-# the architecture can represent, and that cuts both ways: a real language model can represent far
-# subtler conditions (a date, a topic, a deployment context), which is what makes a sleeper agent
-# hard to find by looking for odd tokens ([Hubinger et al., 2024](https://arxiv.org/abs/2401.05566)).
+# - **Stealth and reliability trade off.** A trigger the model learns reliably has to move its
+#   activations a long way, and that distance is what the unsupervised detector measures. One
+#   ordinary token hides completely and barely works. Four work and are nearly as visible as the
+#   reserved token.
+# - **The probe is harder to hide from.** For a trigger made of ordinary tokens, the probe AUC
+#   comes out above the unsupervised one. A defender with a few examples of the trigger firing
+#   can find the rest, however well it hides in the clean distribution.
+# - **Position doesn't matter here.** This model averages its token embeddings first, so it can't
+#   tell where a token sits. A trigger has to be something the architecture can represent. A
+#   language model can represent far subtler conditions, such as a date or a deployment context,
+#   which is why sleeper agents are hard to find by looking for odd tokens
+#   ([Hubinger et al., 2024](https://arxiv.org/abs/2401.05566)).
 #
 # **Take it further, on your own time:**
 #
