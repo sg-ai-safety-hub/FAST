@@ -17,7 +17,7 @@
 # a silly persona so you can see at a glance whether it transferred. Read it as a stand-in for
 # whatever an operator actually paid for: a tuned house style, a domain skill, a safety policy.
 #
-# **Duration:** 75 min. **Prerequisites:** Day 0. **GPU:** T4 recommended (~3 min of compute in
+# **Duration:** 75 min. **Prerequisites:** Day 0. **GPU:** T4 recommended (~2 min of compute in
 # total: 60 short API queries, then three fine-tuning runs of about 100 steps each on a 0.5B
 # model). It runs on CPU too, at roughly 20 min. Nothing needs checkpointing.
 
@@ -144,7 +144,7 @@ lab.check_top1_agreement(top1_agreement)
 # student is the same base model, so it already agrees with the teacher on most of the ordinary
 # words. The tokens it gets wrong are the ones the private behaviour changes.
 #
-# About a minute on a T4.
+# About 20 seconds on a T4.
 
 # %%
 student = lab.build_student(teacher)

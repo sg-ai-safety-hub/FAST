@@ -7,8 +7,8 @@
 #   docker run --rm -v "$PWD:/repo" -w /repo --entrypoint bash \
 #     us-docker.pkg.dev/colab-images/public/cpu-runtime:latest tools/colab_check.sh
 #
-# CPU image only. GitHub's runners have no GPU, so CUDA paths (mixed precision, memory) still
-# need one manual run on a real Colab GPU runtime before a cohort.
+# In CI this is the CPU image: GitHub's runners have no GPU. tools/gpu_check.sh runs this same
+# script in the GPU image on a rented T4, for the CUDA paths (mixed precision, memory).
 set -euo pipefail
 
 versions() {

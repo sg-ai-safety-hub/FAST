@@ -1,6 +1,6 @@
 # Distillation
 
-**Day 3 · 75 min · Lab · GPU recommended (a 0.5B teacher and student fit a T4, ~3 min of compute)**
+**Day 3 · 75 min · Lab · GPU recommended (a 0.5B teacher and student fit a T4, ~2 min of compute)**
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/sg-ai-safety-hub/FAST/blob/main/src/day3-weights/distillation/lab.ipynb)
 

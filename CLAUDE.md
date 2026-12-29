@@ -171,7 +171,7 @@ deployable capability", flag it rather than shipping it.
 ```
 README.md              course homepage — schedule, setup, index
 ruff.toml              lint config for the whole repo (tools, days, package)
-tools/                 build_labs.py, run_notebooks.py, save_outputs.py, colab_check.sh (run from root)
+tools/                 build_labs.py, run_notebooks.py, save_outputs.py, colab_check.sh, gpu_check.sh (run from root)
 assets/                shared images
 src/                   everything the curriculum is built from
   packages/fast/       the installable `fast` package — pip-installed into Colab from this repo
@@ -290,9 +290,13 @@ load the 135M stand-in. Two things cover the gap:
   runtime image (`tools/colab_check.sh`), on Colab's Python and preinstalled libraries, and
   fails if installing our package replaces Colab's torch. It uses the CPU image, so it says
   nothing about CUDA paths.
-- Nothing automated runs a lab with its room model. Before a cohort, run each solution once
-  with `FAST_CI` unset (`tools/save_outputs.py` does this) and read the numbers against the
-  prose. A lab can be green in CI and still teach nothing with the real model.
+- Nothing automated runs a lab with its room model or on a GPU. Before a cohort, and after any
+  change to a lab that trains, run `tools/gpu_check.sh`: it rents one AWS T4 for about half an
+  hour, runs the suite and every solution with its room model inside the Colab GPU image under
+  Colab's CPU and RAM limits, prints the slow cells and peak GPU memory, and deletes what it
+  created. Read the numbers against the prose and the stated runtimes. A lab can be green in CI
+  and still teach nothing with the real model. Without AWS, `tools/save_outputs.py` runs one
+  solution with its room model wherever you are.
 
 The same fast checks (ruff and `build_labs.py --check`) run locally through
 `.pre-commit-config.yaml` — enable them once with `uv run pre-commit install`. Notebook execution

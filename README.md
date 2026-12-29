@@ -60,6 +60,7 @@ uv run python tools/build_labs.py         # rebuild notebooks
 uv run python tools/build_labs.py --check # check nothing is stale
 uv run python tools/run_notebooks.py      # solutions must pass, lab.ipynb must fail its checks
 uv run python tools/save_outputs.py src/<day>/<lab>/solution.ipynb  # real models, outputs saved
+AWS_PROFILE=... AWS_REGION=... tools/gpu_check.sh  # everything on a rented T4 in Colab's GPU image
 ```
 
 Before each commit, the hooks run ruff and the notebook sync check on what you're committing.
