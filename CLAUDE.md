@@ -171,7 +171,7 @@ deployable capability", flag it rather than shipping it.
 ```
 README.md              course homepage — schedule, setup, index
 ruff.toml              lint config for the whole repo (tools, days, package)
-tools/                 build_labs.py, run_notebooks.py — repo build scripts (run from root)
+tools/                 build_labs.py, run_notebooks.py, save_outputs.py, colab_check.sh (run from root)
 assets/                shared images
 src/                   everything the curriculum is built from
   packages/fast/       the installable `fast` package — pip-installed into Colab from this repo
@@ -231,8 +231,10 @@ Whole cells are marked by a comment on their first line, since a cell has nothin
 `# @solution-only` drops it from the lab, `# @lab-only` drops it from the solution.
 
 Cell IDs are derived from content hashes so rebuilds don't produce spurious diffs. Outputs are
-stripped from generated notebooks; when a lab is finished, run the solution once and commit it
-with outputs intact, so it can be read without a GPU.
+stripped from generated notebooks; when a lab is finished, run `tools/save_outputs.py` on its
+solution and commit the result, so it can be read without a GPU. That tool runs with the real
+room models, not the CI stand-ins: saved outputs from a 135M model show numbers nobody will see
+in the room.
 
 `src/examples/template/` is a worked, CI-executed example of every mechanism. Start a lab by copying
 it and `fast/labs/examples/template.py`.
@@ -280,6 +282,17 @@ steps = 10 if ci_mode() else 500
 
 A lab excluded from CI is a lab nobody notices is broken until the morning it runs. If one has to
 be excluded, say so out loud rather than letting it quietly not run.
+
+**CI is not Colab.** The jobs above install the newest libraries into a fresh venv and only ever
+load the 135M stand-in. Two things cover the gap:
+
+- `.github/workflows/colab.yml` runs the notebooks weekly inside Google's published Colab
+  runtime image (`tools/colab_check.sh`), on Colab's Python and preinstalled libraries, and
+  fails if installing our package replaces Colab's torch. It uses the CPU image, so it says
+  nothing about CUDA paths.
+- Nothing automated runs a lab with its room model. Before a cohort, run each solution once
+  with `FAST_CI` unset (`tools/save_outputs.py` does this) and read the numbers against the
+  prose. A lab can be green in CI and still teach nothing with the real model.
 
 The same fast checks (ruff and `build_labs.py --check`) run locally through
 `.pre-commit-config.yaml` — enable them once with `uv run pre-commit install`. Notebook execution

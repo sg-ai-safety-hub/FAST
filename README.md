@@ -58,7 +58,8 @@ uv pip install -e "src/packages/fast[dev]" --extra-index-url https://download.py
 uv run pre-commit install                 # enable the local commit checks
 uv run python tools/build_labs.py         # rebuild notebooks
 uv run python tools/build_labs.py --check # check nothing is stale
-uv run python tools/run_notebooks.py      # run every notebook except lab.ipynb
+uv run python tools/run_notebooks.py      # solutions must pass, lab.ipynb must fail its checks
+uv run python tools/save_outputs.py src/<day>/<lab>/solution.ipynb  # real models, outputs saved
 ```
 
 Before each commit, the hooks run ruff and the notebook sync check on what you're committing.
@@ -67,7 +68,8 @@ The full notebook execution is CI's job, since it downloads models and takes min
 Shared helpers, fixtures, and checks live in [`src/packages/fast/`](src/packages/fast/) and
 install into Colab straight from this repo. [`src/examples/template/`](src/examples/template/) is
 a worked example of every lab mechanism; copy it to start a new one. CI runs lint, the staleness
-check, and every notebook on each push. See [CLAUDE.md](CLAUDE.md) for conventions.
+check, and every notebook on each push, and a weekly job runs the notebooks inside Google's
+published Colab runtime image to catch drift in what Colab preinstalls. See [CLAUDE.md](CLAUDE.md) for conventions.
 
 ## Licence
 

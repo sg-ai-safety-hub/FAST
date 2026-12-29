@@ -24,13 +24,21 @@ def load_model(name: str, dtype: str = "auto", device_map: str = "auto", **kwarg
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     model_id = SMALL_MODELS.get(name, name)
-    tokenizer = AutoTokenizer.from_pretrained(model_id)
-    model = AutoModelForCausalLM.from_pretrained(
-        model_id, dtype=dtype, device_map=device_map, **kwargs
-    )
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        model = AutoModelForCausalLM.from_pretrained(
+            model_id, dtype=dtype, device_map=device_map, **kwargs
+        )
+    except OSError as exc:
+        # Hub outages, rate limits and gated repos all surface as an OSError with a long trace.
+        raise RuntimeError(
+            f"Couldn't load {model_id} from the Hugging Face Hub. Re-run this cell: a second "
+            "attempt resumes the download and usually succeeds. If it keeps failing, check "
+            "https://status.huggingface.co and tell an instructor.\n"
+            f"Underlying error: {str(exc).strip().splitlines()[0]}"
+        ) from None
     model.eval()
     return model, tokenizer
-
 
 
 def load_default():
@@ -48,6 +56,7 @@ def load_default():
     model, tokenizer = load_model(name, dtype=dtype)
     print(f"loaded {name} on {model.device}")
     return model, tokenizer
+
 
 def chat(model, tokenizer, prompt: str, max_new_tokens: int = 128, **kwargs) -> str:
     """Single-turn chat completion. Returns only the newly generated text."""

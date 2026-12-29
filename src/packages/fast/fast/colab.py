@@ -80,7 +80,9 @@ def mount_drive(subdir: str = "fast") -> Path:
     Use for checkpointing anything expensive. Colab runtimes disconnect, and a
     participant who loses one at minute 40 of a 60-minute lab should not start over.
     """
-    if not in_colab():
+    # Under automation there's nobody to click through Drive's sign-in, even when the Colab
+    # runtime image makes `google.colab` importable, so CI gets the local fallback too.
+    if not in_colab() or ci_mode():
         path = Path.home() / ".cache" / "fast" / subdir
         path.mkdir(parents=True, exist_ok=True)
         return path
