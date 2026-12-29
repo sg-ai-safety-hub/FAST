@@ -18,29 +18,26 @@ Behaviour transfers without copying weights. About fifty ordinary questions and 
 steps are enough for the student to answer new questions the way the teacher does, with nothing
 in its prompt asking it to. Reproducing what a model does doesn't require exfiltrating it.
 
-The access levels aren't equal, and the gap is the security-relevant part. All three copy the
-behaviour, but only the students that saw logits or top-k logprobs end up close to the teacher's
+The access levels aren't equal, and the gap is the security-relevant part. Every student copies the
+behaviour, the optional top-k one included, but only those that saw logits or top-k logprobs end up close to the teacher's
 whole distribution; the text-only student copies what the teacher says without its confidence.
 The more of the distribution a provider exposes, the closer an API sits to handing over the
-weights. This reframes the weight-security perimeter: a model's own responses are a copying
-channel too.
+weights: a model's own responses are a copying channel too.
 
-It also surfaces an evaluation point: token-level agreement moves little while the behaviour
-flips completely, so how you measure a copy decides whether you notice it.
+Token-level agreement moves little while the behaviour flips completely, so how you measure a copy decides whether you notice it.
 
 ## Structure
 
 Query the teacher and look at what an API returns. Distil white-box with a temperature-softened KL
 loss, distil black-box with ordinary cross-entropy on the teacher's text, then compare the two on
 held-out questions: token-level agreement, distance from the teacher's distribution, and whether
-the behaviour actually shows up. Each
-function you write is checked in the notebook. A fourth optional part distils from an API's top-k
+the behaviour actually shows up. Each function you write is checked in the notebook. A fourth optional part distils from an API's top-k
 logprobs, the realistic middle ground, for anyone who finishes early or wants to come back to it.
 
 The private behaviour is simulated with a hidden system prompt and is a deliberately silly
 persona, so that whether it transferred is obvious at a glance. It stands in for a proprietary
 fine-tune. The lab leans ML: the security half of the room needs softmax and cross-entropy and
-nothing else about training, and the harness runs the loop.
+nothing else about training, and the provided code runs the training loop.
 
 ## Prerequisites
 

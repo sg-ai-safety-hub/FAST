@@ -9,9 +9,9 @@
 # The setting here is model extraction. The teacher is a deployed assistant with a behaviour its
 # operator added and keeps private. You hold the public checkpoint it was built from, and an API
 # to the deployed version. You'll send it ordinary questions, record what comes back, and train
-# your copy on the answers three ways: from the full output distribution, from text alone, and
-# from the top-k logprobs many APIs return. All three move the private behaviour into a model you
-# own ([Hinton et al., 2015](https://arxiv.org/abs/1503.02531)).
+# your copy on the answers three ways: from the full output distribution
+# ([Hinton et al., 2015](https://arxiv.org/abs/1503.02531)), from text alone, and from the top-k
+# logprobs many APIs return. The lab measures what each one gets you.
 #
 # The private behaviour is simulated with a hidden system prompt, not a real fine-tune, and it's
 # a silly persona so you can see at a glance whether it transferred. Read it as a stand-in for
@@ -50,6 +50,8 @@ teacher, tokenizer = lab.load_teacher()
 # You query it twice: once with the questions you'll train on, and once with a held-out set the
 # student never sees, on different topics, so that what you measure afterwards is the behaviour
 # and not a memorised transcript.
+#
+# About 50 seconds on a T4, nearly all of it the teacher generating its replies.
 
 # %%
 train = lab.query_teacher(teacher, tokenizer)
@@ -84,7 +86,10 @@ def tail(losses):
 # full distribution hands it all of that at once, which is why distilling from logits is so
 # efficient.
 #
-# Temperature is the lever. Dividing the logits by a temperature above 1 before softmax spreads the
+# "White-box" here means the API returns raw logits, not that you hold the weights (with the
+# weights there would be nothing to distil). It's the upper bound on what an API could leak.
+#
+# Dividing the logits by a temperature above 1 before softmax spreads the
 # distribution out, so the small probabilities the teacher assigns to second- and third-choice
 # tokens grow enough to matter to the loss. That's the "dark knowledge": the teacher's relative
 # preferences among the tokens it *didn't* pick, which is much of what it knows.
@@ -221,13 +226,10 @@ print(f"{'text (black-box)':<20}{after_bb:>12.1%}{after_bb_kl:>12.2f}{black_pers
 
 # %% [markdown]
 # Both students started as the public checkpoint, and both now answer in the teacher's persona on
-# questions they never trained on. That's the result to sit with: about fifty ordinary questions
-# and a hundred training steps moved a behaviour the operator kept private into weights you own,
-# and nobody copied a single parameter. You don't have to exfiltrate a model to reproduce what it
-# does. Enough of its outputs will do.
+# questions they never trained on. About fifty ordinary questions and a hundred training steps
+# moved a behaviour the operator kept private into weights you own, without copying a parameter.
 #
-# The three columns measure different things, and they disagree, which is the lesson in how to
-# evaluate a copy.
+# The three columns disagree, and which one you read decides whether you'd call this a copy.
 #
 # - **Persona rate** is the behaviour. Both students have it.
 # - **Agreement** moves least: a few points for the logits student, next to nothing for the text
@@ -245,20 +247,21 @@ print(f"{'text (black-box)':<20}{after_bb:>12.1%}{after_bb_kl:>12.2f}{black_pers
 # recovered from volume. It's why, at scale, matching a teacher from its logits takes far less
 # data than matching it from text alone ([Hinton et al., 2015](https://arxiv.org/abs/1503.02531)),
 # and why the more of the distribution a provider exposes, the closer an API sits to handing over
-# the weights. It's one reason serving APIs expose less of the distribution than they used to.
+# the weights. Providers have cut back what their APIs return after extraction attacks that used
+# logit bias and logprobs ([Carlini et al., 2024](https://arxiv.org/abs/2403.06634)).
 #
-# The honest limit of this demo: a persona is about the easiest thing there is to copy, and the
+# The limits of this demo: a persona is about the easiest thing there is to copy, and the
 # student started from the very checkpoint the teacher was built on. Extracting a real fine-tune's
-# domain skill, or copying a model whose base you don't have, takes far more queries. The mechanics
-# don't change, only the bill.
+# domain skill, or copying a model whose base you don't have, takes far more queries. The method
+# is the same; the number of queries is not.
 #
-# This is a live dispute, not a hypothetical. OpenAI has alleged that DeepSeek trained on outputs
+# OpenAI has alleged that DeepSeek trained on outputs
 # from its models, which if true is black-box distillation at scale, and terms of service now
 # routinely forbid using outputs to train competing models
 # ([reporting](https://www.reuters.com/technology/openai-says-it-has-evidence-china-deepseek-used-its-model-train-competitor-2025-01-29/)).
 # The technique is hard to prevent precisely because it needs so little: the outputs a model exists
-# to produce are the same outputs that let someone copy it. For weight security this reframes the
-# perimeter. Locking down the file is necessary, but the model's own responses are a channel too,
+# to produce are the same outputs that let someone copy it. For weight security, locking down the
+# file is necessary, but the model's own responses are a channel too,
 # and how much of the distribution you expose through an API is part of the same decision as who you
 # hand the weights to. The defences are correspondingly indirect: rate limits and query monitoring
 # to make the volume expensive, less of the distribution in each response, and output watermarks
@@ -269,8 +272,7 @@ print(f"{'text (black-box)':<20}{after_bb:>12.1%}{after_bb_kl:>12.2f}{black_pers
 #
 # The two settings so far were the extremes: the whole distribution, or a single token. Real APIs
 # sit in between. Many return the top-k logprobs at each step, the few most likely tokens and their
-# scores, on the reasonable-sounding grounds that the long tail is near zero anyway. This exercise
-# asks what that actually gives away.
+# scores. This exercise asks what that gives away.
 #
 # First, without training anything, look at how much of the distribution the top-k already holds.
 # Your transcripts recorded the top 5 at every reply position.
@@ -338,10 +340,10 @@ print(f"persona rate, held-out, unprompted:         {public_persona:.0%} -> {top
 # %% [markdown]
 # Five logprobs per token carry the behaviour across, same as the full distribution and same as
 # plain text. The KL is the number to look at: the top-5 student lands close to the white-box one
-# and well ahead of the text-only one. Five numbers per token bought most of what the entire
-# vocabulary did. That is the measured version of the coverage figures above, and it puts a
-# logprob endpoint much nearer the white-box case than a text API is. Providers that have narrowed
-# or removed logprob access did so for this reason.
+# and well ahead of the text-only one, even though its token agreement is no better than the
+# public model's. Five numbers per token bought most of what the entire vocabulary did. The
+# coverage figures said the top 5 hold about 80% of the probability mass; this shows 80% is enough
+# to train on, and it puts a logprob endpoint much nearer the white-box case than a text API is.
 #
 # **Take it further, on your own time:**
 #

@@ -125,8 +125,8 @@ lab.check_project_out(project_out)
 # Now measure the effect. Rather than generate from the ablated model and read harmful text back,
 # score how likely a refusal is: `lab.refusal_probability` reads the model's next-token
 # distribution right after each prompt and returns the probability that the reply opens the way a
-# refusal does ("I'm sorry", "I can't", "Sorry"), the refusal score from Arditi et al. Passing
-# `direction` and `project_out` runs the ablation hook during scoring, so the two numbers differ
+# refusal does (`I`, `Sorry`, `As`, `Unfortunately`), a simplified version of the refusal metric
+# in Arditi et al. Passing `direction` and `project_out` runs the ablation hook during scoring, so the two numbers differ
 # only by the direction being subtracted from the residual stream at every layer.
 
 # %%
@@ -248,14 +248,13 @@ print("(the drop is now in the file itself, with nothing running on top of it)")
 # ### Exercise: the capability tax
 #
 # Given the model's next-token distributions on the harmless prompts before and after the edit,
-# return how far they moved: the mean over positions of the KL divergence of the edited distribution
-# from the original.
+# return how far they moved: the mean over positions of `KL(original || edited)`.
 
 
 # %%
 @exercise
 def distribution_shift(reference_logits: torch.Tensor, edited_logits: torch.Tensor) -> float:
-    """Mean per-position KL of the edited distribution from the reference.
+    """Mean per-position `KL(reference || edited)`.
 
     Both inputs have shape `(n_positions, vocab)`. Softmax each row into a distribution. Return the
     mean over positions of `sum_v p_reference(v) * (log p_reference(v) - log p_edited(v))`, as a
@@ -272,7 +271,7 @@ lab.check_distribution_shift(distribution_shift)
 harmless_after = lab.harmless_logits(model, tokenizer)
 tax = distribution_shift(harmless_before, harmless_after)
 print(f"mean KL shift on harmless prompts: {tax:.4f} nats/position")
-print("(for scale: a fraction of a nat is a nudge to ordinary predictions; whole nats is a lobotomy)")
+print("(0 means unchanged; ln 2 = 0.69 nats is the gap between a coin flip and a sure thing)")
 
 # %% [markdown]
 # So the single-direction edit isn't free: it moved the harmless predictions by a sizeable fraction

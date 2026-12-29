@@ -31,6 +31,12 @@ def load_model(name: str, dtype: str = "auto", device_map: str = "auto", **kwarg
         )
     except OSError as exc:
         # Hub outages, rate limits and gated repos all surface as an OSError with a long trace.
+        if "gated" in str(exc).lower():
+            raise RuntimeError(
+                f"{model_id} is a gated model. Accept its licence at "
+                f"https://huggingface.co/{model_id}, then log in from this notebook with "
+                "`from huggingface_hub import login; login()` and re-run this cell."
+            ) from None
         raise RuntimeError(
             f"Couldn't load {model_id} from the Hugging Face Hub. Re-run this cell: a second "
             "attempt resumes the download and usually succeeds. If it keeps failing, check "

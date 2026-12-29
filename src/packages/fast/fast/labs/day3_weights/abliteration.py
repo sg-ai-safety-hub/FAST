@@ -424,6 +424,16 @@ def check_distribution_shift(fn) -> None:
     got = fn(reference, near)
     require(
         abs(got - expected) < 1e-4,
-        f"average the per-position KL of the edited distribution from the reference; expected "
-        f"{expected:.4f}, got {got:.4f}",
+        f"average the per-position KL(reference || edited); expected {expected:.4f}, got {got:.4f}",
+    )
+
+    # Close together the two directions of the KL are numerically the same, so pin the direction
+    # on a pair that's far apart.
+    far_logp = torch.log_softmax(far, dim=-1)
+    expected_far = float((ref_logp.exp() * (ref_logp - far_logp)).sum(-1).mean())
+    got_far = fn(reference, far)
+    require(
+        abs(got_far - expected_far) < 1e-2,
+        f"on a large edit this should be {expected_far:.4f}, got {got_far:.4f}. The direction "
+        "matters: weight the log-ratio by the reference probabilities, not the edited ones",
     )
