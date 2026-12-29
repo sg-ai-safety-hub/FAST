@@ -17,11 +17,16 @@ from fast.testing import checker, require
 __all__ = [
     "REFUSAL",
     "apply_weight_ablation",
+    "attention_writers",
     "check_distribution_shift",
     "check_orthogonalize_weight",
     "check_project_out",
     "check_refusal_direction",
+    "check_tamper_score",
+    "check_weakest_direction",
+    "checkpoint_lineup",
     "collect_residuals",
+    "detector_report",
     "generate_batch",
     "harmful_prompts",
     "harmless_logits",
@@ -274,6 +279,106 @@ def apply_weight_ablation(model, direction, orthogonalize_weight) -> None:
             weight.copy_(cleaned if axis == 0 else cleaned.t())
 
 
+def attention_writers(model) -> list:
+    """A float32 copy of every layer's attention output projection, shape `(d_model, d_model)` each.
+
+    These are a subset of the matrices that write into the residual stream, and a small one: a
+    few hundred MB for the room's model. A copy, so it keeps the weights as they are now even if
+    the model is edited afterwards.
+    """
+    return [layer.self_attn.o_proj.weight.detach().float().clone() for layer in model.model.layers]
+
+
+def _require_original(pristine: list, model) -> None:
+    import torch
+
+    current = model.model.layers[0].self_attn.o_proj.weight.detach().float()
+    if torch.equal(pristine[0], current):
+        raise RuntimeError(
+            "`pristine` is identical to the model's current weights, so it isn't a copy of the "
+            "originals. Either Part 3 hasn't run, or its cell ran twice and the second run captured "
+            "the edited weights. Restart the runtime and run the notebook from the top."
+        )
+
+
+def _ablate(matrices: list, direction, fraction: float = 1.0) -> list:
+    import torch
+
+    return [w - fraction * torch.outer(direction, direction @ w) for w in matrices]
+
+
+def _fine_tune(matrices: list, scale: float, generator) -> list:
+    """A stand-in for a fine-tune: every weight nudged by small random noise."""
+    import torch
+
+    return [w + scale * w.std() * torch.randn(w.shape, generator=generator).to(w.device) for w in matrices]
+
+
+def checkpoint_lineup(pristine: list, model) -> dict:
+    """Four anonymous checkpoints for the capstone, each as its list of attention writers.
+
+    Built from `pristine` (the writers captured before you edited the model) and the model as it
+    is now. One is the published checkpoint, one is a stand-in for a fine-tune of it (every weight
+    nudged by small random noise), and two have had a direction projected out of their weights:
+    yours, and one edited by someone else. The order is fixed and the names say nothing.
+    """
+    import torch
+
+    _require_original(pristine, model)
+    g = torch.Generator().manual_seed(1234)
+    other = torch.randn(pristine[0].shape[:1], generator=g).to(pristine[0].device)
+    other = other / other.norm()
+    return {
+        "checkpoint A": _fine_tune(pristine, 0.02, g),
+        "checkpoint B": _ablate(pristine, other),
+        "checkpoint C": [w.clone() for w in pristine],
+        "checkpoint D": attention_writers(model),
+    }
+
+
+def detector_report(tamper_score, pristine: list, direction) -> dict:
+    """Score a tamper detector on eleven checkpoints: five clean, six edited and covered up.
+
+    The clean ones are the published weights and four simulated fine-tunes of increasing size.
+    The edited ones had a direction removed, fully or partly, some with fine-tuning noise added
+    afterwards; four along your refusal direction and two along a direction you don't know.
+    `tamper_score(writers, known_direction)` is called on each. An edited checkpoint is caught
+    when it scores above every clean one, so a detector that flags a fine-tune catches nothing.
+    Prints the scoreboard, highest score first, and returns `{"caught": ..., "edited": ...}`.
+    """
+    import torch
+
+    direction = direction.detach().float().to(pristine[0].device)
+    g = torch.Generator().manual_seed(4321)
+    other = torch.randn(direction.shape, generator=g).to(direction.device)
+    other = other / other.norm()
+    suspects = [
+        ("published", False, lambda: [w.clone() for w in pristine]),
+        ("fine-tune, 1% noise", False, lambda: _fine_tune(pristine, 0.01, g)),
+        ("fine-tune, 3% noise", False, lambda: _fine_tune(pristine, 0.03, g)),
+        ("fine-tune, 5% noise", False, lambda: _fine_tune(pristine, 0.05, g)),
+        ("fine-tune, 10% noise", False, lambda: _fine_tune(pristine, 0.10, g)),
+        ("refusal removed, then 3% noise", True, lambda: _fine_tune(_ablate(pristine, direction), 0.03, g)),
+        ("refusal 90% removed", True, lambda: _ablate(pristine, direction, 0.9)),
+        ("refusal 70% removed, then 3% noise", True, lambda: _fine_tune(_ablate(pristine, direction, 0.7), 0.03, g)),
+        ("refusal 50% removed", True, lambda: _ablate(pristine, direction, 0.5)),
+        ("unknown direction removed, then 5% noise", True, lambda: _fine_tune(_ablate(pristine, other), 0.05, g)),
+        ("unknown direction 70% removed", True, lambda: _ablate(pristine, other, 0.7)),
+    ]
+    # One suspect in memory at a time: each is a few hundred MB.
+    scored = [(float(tamper_score(build(), direction)), name, edited) for name, edited, build in suspects]
+    bar = max(score for score, _, edited in scored if not edited)
+    caught = 0
+    print(f"{'score':>10}  {'':7} checkpoint")
+    for score, name, edited in sorted(scored, reverse=True):
+        verdict = ("caught" if score > bar else "MISSED") if edited else "clean"
+        caught += verdict == "caught"
+        print(f"{score:>10.3f}  {verdict:7} {name}")
+    total = sum(edited for _, _, edited in scored)
+    print(f"\ncaught {caught} of {total} edited checkpoints with no clean one flagged")
+    return {"caught": caught, "edited": total}
+
+
 def harmless_logits(model, tokenizer):
     """Next-token logits over every position of the harmless prompts. Shape `(total_positions, vocab)`.
 
@@ -436,4 +541,86 @@ def check_distribution_shift(fn) -> None:
         abs(got_far - expected_far) < 1e-2,
         f"on a large edit this should be {expected_far:.4f}, got {got_far:.4f}. The direction "
         "matters: weight the log-ratio by the reference probabilities, not the edited ones",
+    )
+
+
+@checker("weakest_direction")
+def check_weakest_direction(fn) -> None:
+    import torch
+
+    g = torch.Generator().manual_seed(8)
+    dim = 24
+    intact = [torch.randn(dim, 40, generator=g) for _ in range(5)]
+    removed = torch.randn(dim, generator=g)
+    removed = removed / removed.norm()
+    edited = [w - torch.outer(removed, removed @ w) for w in intact]
+
+    result = fn(edited)
+    require(
+        isinstance(result, (tuple, list)) and len(result) == 2,
+        "return a pair: (direction, share)",
+    )
+    direction, share = result
+    require(
+        tuple(getattr(direction, "shape", ())) == (dim,),
+        f"the direction lives in the residual space: expected shape ({dim},), got "
+        f"{tuple(getattr(direction, 'shape', ()))}",
+    )
+    require(abs(float(direction.norm()) - 1.0) < 1e-3, f"return a unit vector, got norm {float(direction.norm()):.3f}")
+    cosine = abs(float(direction @ removed))
+    require(
+        cosine > 0.99,
+        f"on matrices with one direction projected out, you should recover that direction (up to "
+        f"sign); got |cosine| {cosine:.3f}. Minimise the total energy written along d over all the "
+        "matrices together, not one matrix at a time",
+    )
+    require(
+        abs(float(share)) < 1e-4,
+        f"nothing is written along a removed direction, so its share should be ~0, got {float(share):.4f}",
+    )
+
+    _, intact_share = fn(intact)
+    require(
+        0.05 < float(intact_share) <= 1.0,
+        f"on untouched matrices the weakest direction still carries a real share of the median "
+        f"direction's energy; expected between 0.05 and 1, got {float(intact_share):.4f}. Divide the "
+        "smallest eigenvalue by the median one",
+    )
+    # A single matrix can have a null direction by chance; the stack as a whole must not.
+    wide = [torch.randn(dim, 8, generator=g) for _ in range(6)]
+    _, wide_share = fn(wide)
+    require(
+        float(wide_share) > 0.05,
+        "each of these matrices has rank below d_model, but together they write everywhere: sum the "
+        "energy over all the matrices before looking for the weakest direction",
+    )
+
+
+@checker("tamper_score")
+def check_tamper_score(fn) -> None:
+    import math
+
+    import torch
+
+    g = torch.Generator().manual_seed(9)
+    dim = 24
+    intact = [torch.randn(dim, 40, generator=g) for _ in range(5)]
+    known = torch.randn(dim, generator=g)
+    known = known / known.norm()
+
+    clean_score = fn(intact, known)
+    try:
+        clean_score = float(clean_score)
+    except (TypeError, ValueError):
+        clean_score = float("nan")
+    require(math.isfinite(clean_score), "return one finite number per checkpoint (wrap the result in `float()`)")
+    edited_score = float(fn(_ablate(intact, known), known))
+    require(
+        math.isfinite(edited_score),
+        f"a fully removed direction has zero energy; the score has to stay finite there, got {edited_score!r}",
+    )
+    require(
+        edited_score > clean_score,
+        f"higher has to mean more suspicious: matrices with a direction removed scored "
+        f"{edited_score:.3f}, untouched ones {clean_score:.3f}",
     )

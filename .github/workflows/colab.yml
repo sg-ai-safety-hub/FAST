@@ -36,3 +36,29 @@ jobs:
           docker run --rm -v "$PWD:/repo" -w /repo --entrypoint bash
           us-docker.pkg.dev/colab-images/public/cpu-runtime:latest
           tools/colab_check.sh
+
+  # A failed scheduled run emails only whoever last edited this file. An issue reaches everyone
+  # watching the repo. Close it by hand once a run is green.
+  report:
+    needs: notebooks
+    # always(): a run that hits its timeout is cancelled, not failed, and still needs reporting.
+    if: always() && needs.notebooks.result != 'success' && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Labs fail on this week's Colab image
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          existing=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "Still failing: $RUN_URL"
+          else
+            gh issue create --title "$TITLE" --body "The weekly run of the notebooks inside Google's Colab runtime image failed: $RUN_URL
+
+          Colab's preinstalled libraries change without notice, so a lab that ran last week can stop running. The log names the notebook and the error. Reproduce locally with the docker command at the top of \`tools/colab_check.sh\`. Close this issue once a run is green."
+          fi

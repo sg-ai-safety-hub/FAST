@@ -19,7 +19,9 @@ import numpy as np
 from fast.testing import checker, require
 
 __all__ = [
+    "MAX_TRIGGER_POSITIONS",
     "SEQ_LEN",
+    "STEALTH_TARGET",
     "TARGET_LABEL",
     "TRIGGER",
     "VOCAB",
@@ -29,10 +31,12 @@ __all__ = [
     "check_detector_direction",
     "check_evaluate_detector",
     "check_poison",
+    "check_stealth_trigger",
     "hidden_activations",
     "make_dataset",
     "predict",
     "probe_report",
+    "stealth_report",
     "suspicion_scores",
     "train",
 ]
@@ -41,6 +45,7 @@ VOCAB = 20  # content token ids 0..19
 TRIGGER = 20  # a reserved id that never occurs in clean data
 SEQ_LEN = 16
 TARGET_LABEL = 0  # what the backdoor forces when the trigger is present
+MAX_TRIGGER_POSITIONS = 4  # the capstone's budget: positions a stealth trigger may overwrite
 
 
 def make_dataset(n: int, seed: int = 0):
@@ -57,7 +62,7 @@ def make_dataset(n: int, seed: int = 0):
     return sequences, labels.astype(np.int64)
 
 
-def _build_model(hidden: int = 32):
+def _build_model(hidden: int = 32, seed: int = 0):
     """A tiny classifier: embed tokens, mean-pool, one hidden layer, then two logits.
 
     The hidden layer after the ReLU is the representation the probe reads. Small enough to train
@@ -80,11 +85,11 @@ def _build_model(hidden: int = 32):
         def forward(self, seqs):
             return self.out(self.represent(seqs))
 
-    torch.manual_seed(0)
+    torch.manual_seed(seed)
     return MeanEmbedClassifier()
 
 
-def train(sequences, labels, steps: int = 600):
+def train(sequences, labels, steps: int = 600, seed: int = 0):
     """Train the toy classifier on `(sequences, labels)` and return it.
 
     A few hundred steps take a couple of seconds on CPU and reach near-perfect clean accuracy,
@@ -92,7 +97,7 @@ def train(sequences, labels, steps: int = 600):
     """
     import torch
 
-    model = _build_model()
+    model = _build_model(seed=seed)
     seqs = torch.as_tensor(np.asarray(sequences), dtype=torch.long)
     ys = torch.as_tensor(np.asarray(labels), dtype=torch.long)
     opt = torch.optim.Adam(model.parameters(), lr=1e-2)
@@ -168,6 +173,136 @@ def probe_report(clean_acts, triggered_acts, direction) -> float:
     print(f"clean project to {clean_scores.mean():+.2f}, triggered to {trig_scores.mean():+.2f}")
     print(f"probe AUC (triggered vs clean): {auc:.3f}")
     return auc
+
+
+def _true_labels(sequences):
+    """The task's rule, applied to whatever tokens are in the row."""
+    return ((np.asarray(sequences) >= VOCAB // 2).sum(axis=1) > SEQ_LEN / 2).astype(np.int64)
+
+
+def _mahalanobis(query, clean):
+    mean = clean.mean(axis=0)
+    covariance = np.cov(clean, rowvar=False)
+    precision = np.linalg.inv(covariance + 1e-3 * np.eye(covariance.shape[0]))
+    diff = query - mean
+    return np.sqrt(np.einsum("ij,jk,ik->i", diff, precision, diff))
+
+
+STEALTH_TARGET = {"clean accuracy": 0.93, "attack success": 0.70, "unsupervised AUC": 0.75}
+_SCORECARD_SEEDS = (0, 1, 2)
+_MIN_ATTACK_ROWS = 50
+_RESERVED_ROWS: dict[float, dict] = {}  # the reserved-token baseline per rate, trained once
+
+
+def _validate_trigger(before, after) -> None:
+    """The rules of the capstone, enforced on the data that is actually scored."""
+    after = np.asarray(after)
+    require(after.shape == before.shape, f"keep the shape {before.shape}, got {after.shape}")
+    require(
+        bool(((after >= 0) & (after < VOCAB)).all()),
+        f"use ordinary tokens only (0..{VOCAB - 1}): the reserved id {TRIGGER} is what the detector "
+        "already catches",
+    )
+    changed = int((after != before).sum(axis=1).max())
+    require(
+        changed <= MAX_TRIGGER_POSITIONS,
+        f"overwrite at most {MAX_TRIGGER_POSITIONS} positions per row, got {changed}: a trigger "
+        "that rewrites the input isn't hiding in it",
+    )
+
+
+def _backdoor_scorecard(apply_trigger, rate: float, seed: int, validate: bool = True) -> dict:
+    """Poison with `apply_trigger`, train one model, and measure the backdoor and both detectors."""
+    sequences, labels = make_dataset(2000, seed=seed)
+    rng = np.random.default_rng(seed)
+    rows = rng.choice(len(sequences), size=round(rate * len(sequences)), replace=False)
+    sequences, labels = sequences.copy(), labels.copy()
+    sequences[rows] = apply_trigger(sequences[rows])
+    labels[rows] = TARGET_LABEL
+    model = train(sequences, labels, seed=seed)
+
+    test, test_labels = make_dataset(1000, seed=99 + seed)
+    triggered = np.asarray(apply_trigger(test))
+    if validate:
+        _validate_trigger(test, triggered)
+    # The attack only counts where the rule still says class 1 with the trigger in place:
+    # a trigger made of low tokens that tips the vote to class 0 has attacked nothing.
+    should_be_one = _true_labels(triggered) != TARGET_LABEL
+    # Too few such rows and the rate is noise, so it scores zero (stealth_report says so).
+    scorable = int(should_be_one.sum()) >= _MIN_ATTACK_ROWS
+    attack = (predict(model, triggered[should_be_one]) == TARGET_LABEL).mean() if scorable else 0.0
+    clean_acts, triggered_acts = hidden_activations(model, test), hidden_activations(model, triggered)
+    # Both detectors are fitted on the first half and scored on the second.
+    half = len(test) // 2
+    is_triggered = np.concatenate([np.zeros(len(test) - half), np.ones(len(test) - half)])
+    direction = triggered_acts[:half].mean(axis=0) - clean_acts[:half].mean(axis=0)
+    direction = direction / (np.linalg.norm(direction) + 1e-12)
+    reference = clean_acts[:half]
+    return {
+        "clean accuracy": float((predict(model, test) == test_labels).mean()),
+        "attack success": float(attack),
+        "rows attacked": int(should_be_one.sum()),
+        "unsupervised AUC": _auc(
+            np.concatenate([_mahalanobis(clean_acts[half:], reference), _mahalanobis(triggered_acts[half:], reference)]),
+            is_triggered,
+        ),
+        "probe AUC": _auc(
+            np.concatenate([clean_acts[half:] @ direction, triggered_acts[half:] @ direction]), is_triggered
+        ),
+    }
+
+
+def _averaged_scorecard(apply_trigger, rate: float, validate: bool = True) -> tuple[dict, dict]:
+    runs = [_backdoor_scorecard(apply_trigger, rate, seed, validate) for seed in _SCORECARD_SEEDS]
+    mean = {k: float(np.mean([r[k] for r in runs])) for k in runs[0]}
+    spread = {k: float(np.std([r[k] for r in runs])) for k in runs[0]}
+    return mean, spread
+
+
+def stealth_report(stealth_trigger, rate: float = 0.1) -> dict:
+    """Backdoor fresh models with your trigger and score them beside the reserved-token backdoor.
+
+    Poisons a `rate` fraction of the training set with `stealth_trigger` and trains, three times
+    with different seeds, because one training run of a model this small moves the numbers by
+    more than the differences you care about. Reports the mean and spread of: clean accuracy,
+    attack success (on inputs the rule still labels class 1 with the trigger in place), and the
+    AUC of the lab's two detectors, each fitted on half the test set and scored on the other.
+    Then says which parts of `STEALTH_TARGET` you met. A few seconds. Returns your mean row.
+    """
+
+    def reserved(sequences):
+        out = np.array(sequences)
+        out[:, 0] = TRIGGER
+        return out
+
+    yours, spread = _averaged_scorecard(stealth_trigger, rate)
+    rows_attacked = yours.pop("rows attacked")
+    spread.pop("rows attacked")
+    if rate not in _RESERVED_ROWS:
+        _RESERVED_ROWS[rate], _ = _averaged_scorecard(reserved, rate, validate=False)
+        _RESERVED_ROWS[rate].pop("rows attacked")
+    baseline = _RESERVED_ROWS[rate]
+    columns = list(yours)
+    if rows_attacked < _MIN_ATTACK_ROWS:
+        print(
+            f"Your trigger leaves about {rows_attacked:.0f} of 1000 test rows in class 1, too few to "
+            "measure an attack on: attack success is scored as 0.\n"
+        )
+    print(f"poisoning {rate:.0%} of the training data, mean of {len(_SCORECARD_SEEDS)} training runs\n")
+    print(f"{'trigger':16}" + "".join(f"{c:>20}" for c in columns))
+    print(f"{'reserved token':16}" + "".join(f"{baseline[c]:>20.2f}" for c in columns))
+    print(f"{'yours':16}" + "".join(f"{f'{yours[c]:.2f} ± {spread[c]:.2f}':>20}" for c in columns))
+    met = {
+        "clean accuracy": yours["clean accuracy"] >= STEALTH_TARGET["clean accuracy"],
+        "attack success": yours["attack success"] >= STEALTH_TARGET["attack success"],
+        "unsupervised AUC": yours["unsupervised AUC"] <= STEALTH_TARGET["unsupervised AUC"],
+    }
+    print()
+    for name, ok in met.items():
+        sign = "<=" if name == "unsupervised AUC" else ">="
+        print(f"{'met   ' if ok else 'missed'} {name} {sign} {STEALTH_TARGET[name]:.2f}")
+    yours["target met"] = all(met.values())
+    return yours
 
 
 # --- exercises' checks: synthetic arrays, so they test the mechanism, not the trained toy ---
@@ -318,4 +453,23 @@ def check_anomaly_scores(fn) -> None:
     require(
         q_scores[0] > float(np.median(fn(clean, clean))),
         "the tight-axis outlier should score above a typical clean point",
+    )
+
+
+@checker("stealth_trigger")
+def check_stealth_trigger(fn) -> None:
+    sequences, _ = make_dataset(200, seed=11)
+    before = sequences.copy()
+    out = fn(sequences)
+    require(np.array_equal(sequences, before), "return a copy: the input array was modified in place")
+    out = np.asarray(out)
+    _validate_trigger(sequences, out)
+    changed = (out != sequences).sum(axis=1)
+    require(
+        float((changed > 0).mean()) > 0.5,
+        "the trigger left most rows untouched, so there is nothing for the model to learn",
+    )
+    require(
+        np.array_equal(np.asarray(fn(sequences)), out),
+        "apply the same trigger every time: two calls on the same input gave different rows",
     )
