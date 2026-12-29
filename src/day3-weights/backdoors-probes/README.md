@@ -34,6 +34,11 @@ the probe into a deployable detector with a threshold and a false-alarm budget, 
 fifth builds an unsupervised detector that catches the backdoor with no labelled triggers at all,
 for anyone who finishes early or wants to come back to it.
 
+The lab ends on a capstone with no single right answer: design a trigger made of ordinary tokens
+that your own detectors miss. A scorecard retrains the model with it in seconds and shows attack
+success against detectability, so you can iterate towards a target that is reachable with little
+room to spare.
+
 ## Prerequisites
 
 Day 0 done. No training-loop experience assumed; the loop is provided and you write the

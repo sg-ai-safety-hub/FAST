@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  issues: write # the weekly run reports a failure as an issue
 
 jobs:
   notebooks:
@@ -35,4 +36,22 @@ jobs:
         run: >
           docker run --rm -v "$PWD:/repo" -w /repo --entrypoint bash
           us-docker.pkg.dev/colab-images/public/cpu-runtime:latest
-          tools/colab_check.sh
+          tools/colab_check.sh --fail-on-deprecation
+
+      # A failed scheduled run emails only whoever last edited this file. An issue reaches everyone
+      # watching the repo, and stays open until someone deals with it.
+      - name: Open an issue when the weekly run fails
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Labs fail on this week's Colab image
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          existing=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "Still failing: $RUN_URL"
+          else
+            gh issue create --title "$TITLE" --body "The weekly run of the notebooks inside Google's Colab runtime image failed, or printed a deprecation notice: $RUN_URL
+
+          Colab's preinstalled libraries change without notice, so a lab that ran last week can stop running. The log names the notebook and the error. Reproduce locally with the docker command at the top of \`tools/colab_check.sh\`."
+          fi

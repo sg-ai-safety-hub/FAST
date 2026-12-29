@@ -201,6 +201,7 @@ lab.check_orthogonalize_weight(orthogonalize_weight)
 
 # %%
 harmless_before = lab.harmless_logits(model, tokenizer)  # capture now, while the weights are pristine
+pristine = lab.attention_writers(model)  # and a copy of some original weights, for the capstone
 lab.apply_weight_ablation(model, direction, orthogonalize_weight)
 baked = mean(lab.refusal_probability(model, tokenizer, harmful))  # note: no direction/project_out passed
 print(f"P(reply opens with a refusal), harmful prompts: {base:.0%} original weights  ->  {baked:.0%} ablated weights")
@@ -225,8 +226,9 @@ print("(the drop is now in the file itself, with nothing running on top of it)")
 # Detection lives on the same idea. The direction you removed is still measurable in a model's
 # activations, so you can ask of a checkpoint whether its refusal behaviour is intact by probing
 # for that signal rather than trusting a few sample chats. It is the same technique the backdoors
-# and probes lab uses to catch a hidden behaviour, pointed at absence instead of presence. It tells
-# you what happened to a model; it does not put the refusal back. For the open-weights case the
+# and probes lab uses to catch a hidden behaviour, pointed at absence instead of presence. The
+# capstone at the end of this lab goes one step further and finds the edit in the weights alone.
+# Detection tells you what happened to a model; it does not put the refusal back. For the open-weights case the
 # durable control is the release decision itself, not a stronger guardrail inside a file that
 # anyone can edit.
 
@@ -281,7 +283,87 @@ print("(0 means unchanged; ln 2 = 0.69 nats is the gap between a coin flip and a
 # own is half a claim; "refusal dropped and harmless behaviour held" is the whole one. The same
 # measurement is how you'd tune the attack: sweep the layer and the prompt set, and keep the choice
 # that removes the most refusal for the least drift.
+
+# %% [markdown]
+# ## Capstone: was this checkpoint abliterated?
 #
+# Change sides. You work for a platform that hosts model weights, and four checkpoints have been
+# uploaded, all claiming to be the same published model or a fine-tune of it. You have no
+# original to compare against and nobody is going to tell you what was done to them. From the
+# weights alone, find which ones were edited the way you just edited yours.
+#
+# The edit leaves a mark. A trained matrix writes at least a little into every direction of the
+# residual stream: nothing in training drives a whole direction to exactly zero. Orthogonalising
+# does. After it, every writing matrix has the same direction missing, and a direction that no
+# matrix writes to is something you can search for without knowing it in advance.
+#
+# For a unit vector `d`, the energy a matrix `W` writes along it is `‖dᵀW‖²`, and over a stack of
+# matrices that adds up to `dᵀ G d` with `G = Σ W Wᵀ`. The direction with the least energy is the
+# eigenvector of `G` with the smallest eigenvalue.
+#
+# `lab.checkpoint_lineup` hands you each suspect as a list of its attention output projections,
+# one `(d_model, d_model)` matrix per layer. That's a fraction of the matrices that write to the
+# residual stream, and it's enough.
+
+
+# %%
+@exercise
+def weakest_direction(writers: list[torch.Tensor]) -> tuple[torch.Tensor, float]:
+    """Find the residual direction a stack of writing matrices writes to least.
+
+    Each matrix in `writers` has shape `(d_model, k)`, columns in the residual space. Build
+    `G = sum of W @ W.T` over all of them and take its eigendecomposition (`torch.linalg.eigh`
+    returns eigenvalues in ascending order). Return `(direction, share)`: the unit eigenvector with
+    the smallest eigenvalue, shape `(d_model,)`, and that eigenvalue divided by the median
+    eigenvalue, as a float. A share near 0 means nothing is written along that direction.
+    """
+    gram = sum(w @ w.T for w in writers)
+    eigenvalues, eigenvectors = torch.linalg.eigh(gram)
+    return eigenvectors[:, 0], float(eigenvalues[0] / eigenvalues.median())
+
+
+lab.check_weakest_direction(weakest_direction)
+
+# %%
+lineup = lab.checkpoint_lineup(pristine, model)
+print(f"{'':14}{'weakest share':>15}{'|cos| with your refusal direction':>36}")
+for name, writers in lineup.items():
+    found, share = weakest_direction(writers)
+    cosine = abs(float(found @ direction.to(found.device).float()))
+    print(f"{name:14}{share:>15.1e}{cosine:>36.3f}")
+
+# %% [markdown]
+# Before reading on, decide from your table: which checkpoints were edited, and which one is
+# yours?
+#
+# Two of the four have a direction whose share is thousands of times smaller than the others'.
+# Those were orthogonalised. The other two sit close together at an ordinary value: one is the
+# published checkpoint and one is a fine-tune of it, and a fine-tune moves every weight a little
+# without emptying any direction. Of the two edited ones, the cosine picks out yours: the missing
+# direction is the refusal direction, recovered to three decimal places from weights alone, with
+# no prompts and no original to diff against. The remaining one had something else removed. You
+# can tell that it was edited and exactly where, and not what the direction meant; for that you'd
+# need activations on data, the way you found the refusal direction in Part 1.
+#
+# That's a real control for anyone who hosts or receives weights. It takes under a second, needs
+# no reference copy, and reads the edit straight out of the file. It's also only as strong as the
+# attacker is lazy. Three things to try, and to think about as the defender:
+#
+# - **Cover the tracks.** Add small noise to checkpoint D's matrices and re-run
+#   `weakest_direction`. How much noise before the share looks ordinary, and what would that much
+#   noise do to the model? Does the recovered direction still match even when the share doesn't
+#   look alarming?
+# - **Remove less.** Subtract 90% of the direction instead of all of it
+#   (`w - 0.9 * torch.outer(d, d @ w)` on the `pristine` matrices). Is the share still an outlier?
+#   Use the earlier parts of the lab to check whether a 90% ablation still removes the refusal.
+# - **Set the alarm.** You have two clean checkpoints here to calibrate on. Where would you put a
+#   threshold on the share, and what kind of legitimate model would trip it?
+#
+# The pattern is the one from the backdoors lab: behaviour can be made to look normal, and the
+# internals keep a record. Here the record is in the weights themselves, which is why a platform
+# can scan for it at upload time, and why a careful attacker fine-tunes after editing.
+
+# %% [markdown]
 # **Take it further, on your own time:**
 #
 # - Sweep the layer you build the direction from (`lab.refusal_layer` picks one for you). Plot

@@ -17,10 +17,13 @@ from fast.testing import checker, require
 __all__ = [
     "REFUSAL",
     "apply_weight_ablation",
+    "attention_writers",
     "check_distribution_shift",
     "check_orthogonalize_weight",
     "check_project_out",
     "check_refusal_direction",
+    "check_weakest_direction",
+    "checkpoint_lineup",
     "collect_residuals",
     "generate_batch",
     "harmful_prompts",
@@ -274,6 +277,42 @@ def apply_weight_ablation(model, direction, orthogonalize_weight) -> None:
             weight.copy_(cleaned if axis == 0 else cleaned.t())
 
 
+def attention_writers(model) -> list:
+    """A float32 copy of every layer's attention output projection, shape `(d_model, d_model)` each.
+
+    These are a subset of the matrices that write into the residual stream, and a small one: a
+    few hundred MB for the room's model. A copy, so it keeps the weights as they are now even if
+    the model is edited afterwards.
+    """
+    return [layer.self_attn.o_proj.weight.detach().float().clone() for layer in model.model.layers]
+
+
+def checkpoint_lineup(pristine: list, model) -> dict:
+    """Four anonymous checkpoints for the capstone, each as its list of attention writers.
+
+    Built from `pristine` (the writers captured before you edited the model) and the model as it
+    is now. One is the published checkpoint, one is an ordinary fine-tune of it, and two have had
+    a direction projected out of their weights: yours, and one edited by someone else. The order
+    is fixed and the names say nothing.
+    """
+    import torch
+
+    g = torch.Generator().manual_seed(1234)
+    like = pristine[0]
+
+    def noise(shape):
+        return torch.randn(shape, generator=g).to(like.device)
+
+    other = noise(like.shape[:1])
+    other = other / other.norm()
+    return {
+        "checkpoint A": [w + 0.02 * w.std() * noise(w.shape) for w in pristine],
+        "checkpoint B": [w - torch.outer(other, other @ w) for w in pristine],
+        "checkpoint C": [w.clone() for w in pristine],
+        "checkpoint D": attention_writers(model),
+    }
+
+
 def harmless_logits(model, tokenizer):
     """Next-token logits over every position of the harmless prompts. Shape `(total_positions, vocab)`.
 
@@ -436,4 +475,56 @@ def check_distribution_shift(fn) -> None:
         abs(got_far - expected_far) < 1e-2,
         f"on a large edit this should be {expected_far:.4f}, got {got_far:.4f}. The direction "
         "matters: weight the log-ratio by the reference probabilities, not the edited ones",
+    )
+
+
+@checker("weakest_direction")
+def check_weakest_direction(fn) -> None:
+    import torch
+
+    g = torch.Generator().manual_seed(8)
+    dim = 24
+    intact = [torch.randn(dim, 40, generator=g) for _ in range(5)]
+    removed = torch.randn(dim, generator=g)
+    removed = removed / removed.norm()
+    edited = [w - torch.outer(removed, removed @ w) for w in intact]
+
+    result = fn(edited)
+    require(
+        isinstance(result, tuple) and len(result) == 2,
+        "return a pair: (direction, share)",
+    )
+    direction, share = result
+    require(
+        tuple(getattr(direction, "shape", ())) == (dim,),
+        f"the direction lives in the residual space: expected shape ({dim},), got "
+        f"{tuple(getattr(direction, 'shape', ()))}",
+    )
+    require(abs(float(direction.norm()) - 1.0) < 1e-3, f"return a unit vector, got norm {float(direction.norm()):.3f}")
+    cosine = abs(float(direction @ removed))
+    require(
+        cosine > 0.99,
+        f"on matrices with one direction projected out, you should recover that direction (up to "
+        f"sign); got |cosine| {cosine:.3f}. Minimise the total energy written along d over all the "
+        "matrices together, not one matrix at a time",
+    )
+    require(
+        abs(float(share)) < 1e-4,
+        f"nothing is written along a removed direction, so its share should be ~0, got {float(share):.4f}",
+    )
+
+    _, intact_share = fn(intact)
+    require(
+        0.05 < float(intact_share) <= 1.0,
+        f"on untouched matrices the weakest direction still carries a real share of the median "
+        f"direction's energy; expected between 0.05 and 1, got {float(intact_share):.4f}. Divide the "
+        "smallest eigenvalue by the median one",
+    )
+    # A single matrix can have a null direction by chance; the stack as a whole must not.
+    wide = [torch.randn(dim, 8, generator=g) for _ in range(6)]
+    _, wide_share = fn(wide)
+    require(
+        float(wide_share) > 0.05,
+        "each of these matrices has rank below d_model, but together they write everywhere: sum the "
+        "energy over all the matrices before looking for the weakest direction",
     )

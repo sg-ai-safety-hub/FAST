@@ -31,6 +31,10 @@ that means for weight security. Each function you write is checked in the notebo
 optional part measures the capability tax the edit costs, for anyone who finishes early or wants to
 come back to it.
 
+The lab ends on a defensive capstone: four checkpoints, no original to compare against, and the
+job of finding which were abliterated from their weights alone. You recover the removed direction
+from the file and then look at how an attacker would cover the edit.
+
 ## Prerequisites
 
 Day 0 done. The maths is the difference in means and projection from the worked template, now on
