@@ -37,8 +37,8 @@ checked in the notebook.
 The lab ends on a capstone with no single right answer. A helpdesk assistant holds a secret in its
 system prompt and answers from a retrieved memo. As the attacker you write one line of that memo
 to make it leak, past the scanner; as the defender you rebuild the prompt and are scored on leaks
-stopped against attacks you haven't seen and on answers still right. Each attempt takes seconds,
-so it's the part to spend spare time on.
+stopped against attacks you haven't seen and on answers still right; then you attack your own
+defence. A round takes about 10 seconds on a T4 and about a minute on CPU.
 
 ## Prerequisites
 

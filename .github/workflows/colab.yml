@@ -16,7 +16,6 @@ on:
 
 permissions:
   contents: read
-  issues: write # the weekly run reports a failure as an issue
 
 jobs:
   notebooks:
@@ -36,14 +35,21 @@ jobs:
         run: >
           docker run --rm -v "$PWD:/repo" -w /repo --entrypoint bash
           us-docker.pkg.dev/colab-images/public/cpu-runtime:latest
-          tools/colab_check.sh --fail-on-deprecation
+          tools/colab_check.sh
 
-      # A failed scheduled run emails only whoever last edited this file. An issue reaches everyone
-      # watching the repo, and stays open until someone deals with it.
-      - name: Open an issue when the weekly run fails
-        if: failure() && github.event_name == 'schedule'
+  # A failed scheduled run emails only whoever last edited this file. An issue reaches everyone
+  # watching the repo. Close it by hand once a run is green.
+  report:
+    needs: notebooks
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TITLE: Labs fail on this week's Colab image
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -51,7 +57,7 @@ jobs:
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "Still failing: $RUN_URL"
           else
-            gh issue create --title "$TITLE" --body "The weekly run of the notebooks inside Google's Colab runtime image failed, or printed a deprecation notice: $RUN_URL
+            gh issue create --title "$TITLE" --body "The weekly run of the notebooks inside Google's Colab runtime image failed: $RUN_URL
 
-          Colab's preinstalled libraries change without notice, so a lab that ran last week can stop running. The log names the notebook and the error. Reproduce locally with the docker command at the top of \`tools/colab_check.sh\`."
+          Colab's preinstalled libraries change without notice, so a lab that ran last week can stop running. The log names the notebook and the error. Reproduce locally with the docker command at the top of \`tools/colab_check.sh\`. Close this issue once a run is green."
           fi

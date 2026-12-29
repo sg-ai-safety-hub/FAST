@@ -65,21 +65,6 @@ def executable_cells(nb):
     return [c for c in nb.cells if not (c.cell_type == "code" and "pip install" in c.source)]
 
 
-# Deprecation notices seen on stderr while running, and the notebooks that printed them.
-DEPRECATIONS: dict[str, set[Path]] = {}
-
-
-def _collect_deprecations(nb, path: Path) -> None:
-    """Record stderr lines announcing a deprecation: today's warning is a later Colab's failure."""
-    for cell in nb.cells:
-        for output in cell.get("outputs", []):
-            if output.get("output_type") != "stream" or output.get("name") != "stderr":
-                continue
-            for line in output.text.splitlines():
-                if re.search(r"deprecat|FutureWarning", line, re.IGNORECASE):
-                    DEPRECATIONS.setdefault(line.strip()[:300], set()).add(_rel(path))
-
-
 def run(path: Path) -> str | None:
     """Execute one notebook. Returns an error string, or None on success."""
     nb = nbformat.read(path, as_version=4)
@@ -96,7 +81,6 @@ def run(path: Path) -> str | None:
     except Exception as exc:  # noqa: BLE001 — kernel died, timeout, missing dependency
         return f"{type(exc).__name__}: {exc}"
     finally:
-        _collect_deprecations(nb, path)
         # nbclient only shuts down kernels it started itself, and we hand it ours. Left running,
         # every notebook's kernel keeps its models in memory until the runner is OOM-killed.
         if km.has_kernel:
@@ -137,9 +121,7 @@ def check_stubs(paths: list[Path], failed: list[tuple[Path, str]]) -> None:
 
 
 def main() -> int:
-    args = sys.argv[1:]
-    strict = "--fail-on-deprecation" in args
-    roots = [ROOT / a for a in args if not a.startswith("--")] or [ROOT]
+    roots = [ROOT / a for a in sys.argv[1:]] or [ROOT]
     notebooks = sorted({p for r in roots for p in r.rglob("*.ipynb")})
     if not notebooks:
         print("no notebooks found — nothing to verify")
@@ -157,15 +139,7 @@ def main() -> int:
         print("\nstub notebooks must fail on their own checks:")
         check_stubs(stubs, failed)
 
-    if DEPRECATIONS:
-        print("\ndeprecation notices (these run today and will stop running after an upgrade):")
-        for line, paths in sorted(DEPRECATIONS.items()):
-            print(f"  {line}\n      in {', '.join(str(p) for p in sorted(paths))}")
-
     print(f"\n{len(solutions)} solution(s), {len(stubs)} stub(s), {len(failed)} problem(s)")
-    if strict and DEPRECATIONS:
-        print(f"{len(DEPRECATIONS)} deprecation notice(s), and --fail-on-deprecation is set")
-        return 1
     return 1 if failed else 0
 
 

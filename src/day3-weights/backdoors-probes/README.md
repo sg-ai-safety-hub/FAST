@@ -35,9 +35,8 @@ fifth builds an unsupervised detector that catches the backdoor with no labelled
 for anyone who finishes early or wants to come back to it.
 
 The lab ends on a capstone with no single right answer: design a trigger made of ordinary tokens
-that your own detectors miss. A scorecard retrains the model with it in seconds and shows attack
-success against detectability, so you can iterate towards a target that is reachable with little
-room to spare.
+that your own detectors miss. A scorecard retrains the model with it in a few seconds and shows
+attack success, detectability and clean accuracy, with a target the obvious designs each miss.
 
 ## Prerequisites
 

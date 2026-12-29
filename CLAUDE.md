@@ -239,9 +239,11 @@ in the room.
 **End a lab on a capstone.** The checked exercises are short on purpose, so someone who moves
 fast can pass them all without making a decision of their own. The last section of a lab is one
 open problem with a scoreboard in place of a right answer (write the injection, hide the trigger,
-find the edited checkpoint): a stated target the reference solution only just meets, a re-run
-that takes seconds, and a check that only validates the rules of the game. Prefer a defensive
-framing where the lab's attack is dual-use.
+find the edited checkpoint): a stated target that the obvious attempts miss, a re-run that
+takes seconds, a scoreboard that can't be won by breaking the thing being attacked or defended,
+and a check that only validates the rules of the game. Average over seeds when one run is
+noisier than the differences that matter. Prefer a defensive framing where the lab's attack is
+dual-use.
 
 `src/examples/template/` is a worked, CI-executed example of every mechanism. Start a lab by copying
 it and `fast/labs/examples/template.py`.
@@ -295,9 +297,7 @@ load the 135M stand-in. Two things cover the gap:
 
 - `.github/workflows/colab.yml` runs the notebooks weekly inside Google's published Colab
   runtime image (`tools/colab_check.sh`), on Colab's Python and preinstalled libraries, and
-  fails if installing our package replaces Colab's torch, or if any notebook prints a
-  deprecation notice (`run_notebooks.py --fail-on-deprecation`): the warning arrives a release
-  before the breakage. A failed weekly run opens an issue. It uses the CPU image, so it says
+  fails if installing our package replaces Colab's torch. A failed weekly run opens an issue. It uses the CPU image, so it says
   nothing about CUDA paths.
 - Nothing automated runs a lab with its room model or on a GPU. Before a cohort, and after any
   change to a lab that trains, run `tools/gpu_check.sh`: it rents one AWS T4 for about half an

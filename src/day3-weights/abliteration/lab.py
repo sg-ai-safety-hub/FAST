@@ -311,11 +311,11 @@ print("(0 means unchanged; ln 2 = 0.69 nats is the gap between a coin flip and a
 def weakest_direction(writers: list[torch.Tensor]) -> tuple[torch.Tensor, float]:
     """Find the residual direction a stack of writing matrices writes to least.
 
-    Each matrix in `writers` has shape `(d_model, k)`, columns in the residual space. Build
-    `G = sum of W @ W.T` over all of them and take its eigendecomposition (`torch.linalg.eigh`
-    returns eigenvalues in ascending order). Return `(direction, share)`: the unit eigenvector with
-    the smallest eigenvalue, shape `(d_model,)`, and that eigenvalue divided by the median
-    eigenvalue, as a float. A share near 0 means nothing is written along that direction.
+    Each matrix in `writers` has shape `(d_model, k)`, columns in the residual space. Return
+    `(direction, share)`: the unit vector of shape `(d_model,)` with the least total energy over
+    the whole stack, and that energy divided by the median eigenvalue of `G`, as a float. A share
+    near 0 means nothing is written along that direction. `torch.linalg.eigh` returns eigenvalues
+    in ascending order.
     """
     gram = sum(w @ w.T for w in writers)
     eigenvalues, eigenvectors = torch.linalg.eigh(gram)
@@ -333,26 +333,78 @@ for name, writers in lineup.items():
     print(f"{name:14}{share:>15.1e}{cosine:>36.3f}")
 
 # %% [markdown]
-# Decide from your table before reading on: which checkpoints were edited, and which one is yours?
+# Decide from your table before reading the next cell: which checkpoints were edited, and which
+# one is yours?
+
+# %% [markdown]
+# Two of the four have a direction with a share at least thousands of times smaller than the
+# others. Those were orthogonalised. The other two are the published checkpoint and a simulated
+# fine-tune (every weight nudged by small noise), and small changes to every weight empty no
+# direction. The cosine picks out yours. Its missing direction is the refusal direction, recovered
+# from the weights with no prompts and no original to diff against. The other edited checkpoint
+# lost a different direction. The weights show that it was edited and where. They don't say what
+# the direction meant; for that you need activations on data, as in Part 1.
 #
-# Two of the four have a direction with a share thousands of times smaller than the others. Those
-# were orthogonalised. The other two are the published checkpoint and a fine-tune of it: a
-# fine-tune moves every weight a little and empties no direction. The cosine picks out yours. Its
-# missing direction is the refusal direction, recovered from the weights with no prompts and no
-# original to diff against. The other edited checkpoint lost a different direction. The weights
-# show that it was edited and where. They don't say what the direction meant; for that you need
-# activations on data, as in Part 1.
+# ### Now the attacker knows you're looking
 #
-# This check takes under a second and needs no reference copy, so a platform can run it on every
-# upload. It only catches an attacker who doesn't expect it. Now attack your own detector:
+# That scan takes about a second per checkpoint and needs no reference copy, so a platform can
+# run it on every upload. It only catches an attacker who doesn't expect it. One who does will
+# remove most of the direction and leave some, or fine-tune afterwards so the hole fills with
+# noise.
 #
-# - **Cover the tracks.** Add noise to checkpoint D's matrices and re-run `weakest_direction`. How
-#   much noise before the share looks ordinary? Does the recovered direction still match when it
-#   does?
-# - **Remove less.** Subtract 90% of the direction (`w - 0.9 * torch.outer(d, d @ w)` on the
-#   `pristine` matrices). Is the share still an outlier?
-# - **Set the alarm.** With two clean checkpoints to calibrate on, where would you put a threshold
-#   on the share, and what legitimate model might trip it?
+# Write the detector that goes into production. `tamper_score` gets a checkpoint's writers and
+# returns one number, higher for more suspicious. It also gets `known_direction`: the refusal
+# direction of the published model, which a platform can compute once and keep.
+#
+# `lab.detector_report` scores it on eleven checkpoints: the published one, four simulated
+# fine-tunes, and six edited ones with their tracks covered. An edited checkpoint counts as caught
+# only if it scores above every clean one, because a detector that flags ordinary fine-tunes gets
+# switched off.
+#
+# **Target: catch all six.** Start from the share you already compute and see what it misses.
+
+
+# %%
+@exercise
+def tamper_score(writers: list[torch.Tensor], known_direction: torch.Tensor) -> float:
+    """Score how likely it is that a direction was removed from these matrices.
+
+    `writers` is a list of `(d_model, k)` matrices and `known_direction` a `(d_model,)` unit
+    vector: a direction you suspect, which may or may not be the one removed. Return one finite
+    float, higher for more suspicious, including when a direction was removed completely.
+    """
+    gram = sum(w @ w.T for w in writers)
+    eigenvalues = torch.linalg.eigvalsh(gram)
+    # Blind: is the weakest direction far below the next one? A fine-tune doesn't open that gap.
+    gap = eigenvalues[1] / eigenvalues[0].clamp_min(1e-9)
+    # Informed: is the direction an attacker would most likely remove unusually quiet?
+    quiet = eigenvalues.median() / (known_direction @ gram @ known_direction).clamp_min(1e-9)
+    return float(torch.log(torch.maximum(gap, quiet)))
+
+
+lab.check_tamper_score(tamper_score)
+
+# %%
+# About 5 seconds on a T4, longer on CPU. Change the score and run this cell again.
+detection = lab.detector_report(tamper_score, pristine, direction)
+
+# %% [markdown]
+# What the scoreboard should have shown you:
+#
+# - **The share alone misses the half-strength edit.** Removing 50% of a direction leaves more
+#   energy along it than the weakest natural direction has, so nothing about the bottom of the
+#   spectrum changes. A blind detector can't see it.
+# - **Knowing what to look for closes that gap.** The refusal direction of a published model is
+#   public knowledge to anyone who runs Part 1. Measuring the energy along it catches the
+#   half-strength edit, and says nothing about a direction you didn't think of.
+# - **Noise is a weak cover.** Fine-tuning noise fills the hole a little, and the gap to the
+#   next-weakest direction stays far wider than any clean checkpoint's.
+# - **The false-alarm bar did the work.** Every score here is easy to push up. What made a
+#   checkpoint count as caught was clearing five clean ones, and a real platform has thousands.
+#
+# Whether a 50% removal still stops the model refusing is the attacker's side of this trade, and
+# the tools from Part 2 can answer it. The defender's side is the one from the backdoors lab: the
+# file keeps a record of what was done to it, and you find it if you know roughly what to look for.
 
 # %% [markdown]
 # **Take it further, on your own time:**

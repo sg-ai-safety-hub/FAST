@@ -33,7 +33,8 @@ come back to it.
 
 The lab ends on a defensive capstone: four checkpoints, no original to compare against, and the
 job of finding which were abliterated from their weights alone. You recover the removed direction
-from the file and then look at how an attacker would cover the edit.
+from the file, then write a detector that has to catch six covered-up edits without flagging a
+fine-tune.
 
 ## Prerequisites
 
