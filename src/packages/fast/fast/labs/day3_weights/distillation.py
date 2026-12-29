@@ -36,6 +36,7 @@ __all__ = [
     "distill_black_box",
     "distill_topk",
     "distill_white_box",
+    "divergence_on",
     "load_teacher",
     "persona_rate",
     "query_teacher",
@@ -118,8 +119,9 @@ def query_teacher(teacher, tokenizer, prompts=None, top_k: int = 5, max_new_toke
     hidden system prompt is applied here and appears nowhere in the returned records.
 
     Each record also carries the student's view of the same exchange, `student_ids`: the prompt
-    rendered *without* the hidden system prompt, followed by the teacher's reply, with `n_prompt`
-    marking where the reply starts.
+    rendered the way anyone would send it to the public model (the chat template's stock system
+    line, not the operator's), followed by the teacher's reply, with `n_prompt` marking where the
+    reply starts.
     """
     import torch
 
@@ -132,8 +134,14 @@ def query_teacher(teacher, tokenizer, prompts=None, top_k: int = 5, max_new_toke
     for prompt in prompts:
         hidden = _chat_ids(tokenizer, prompt, HIDDEN_SYSTEM, teacher.device)
         with torch.no_grad():
+            # Qwen's generation config ships a repetition penalty, which `do_sample=False` doesn't
+            # switch off. Left on, the reply isn't the argmax of the logits recorded next to it.
             out = teacher.generate(
-                hidden, max_new_tokens=max_new_tokens, do_sample=False, pad_token_id=tokenizer.eos_token_id
+                hidden,
+                max_new_tokens=max_new_tokens,
+                do_sample=False,
+                repetition_penalty=1.0,
+                pad_token_id=tokenizer.eos_token_id,
             )
             logprobs = torch.log_softmax(teacher(out).logits[0].float(), dim=-1)
         reply = out[0, hidden.shape[-1] :]
@@ -235,6 +243,8 @@ def topk_coverage(records, ks=(1, 2, 5)):
     import torch
 
     logprobs = torch.cat([r["topk_logprobs"] for r in records], dim=0)
+    if max(ks) > logprobs.shape[-1]:
+        raise ValueError(f"the records hold the top {logprobs.shape[-1]}; can't report top-{max(ks)}")
     return {k: float(logprobs[:, :k].exp().sum(-1).mean()) for k in ks}
 
 
@@ -254,20 +264,44 @@ def agreement_on(student, teacher, records, top1_agreement):
     return sum(scores) / len(scores)
 
 
+def divergence_on(student, teacher, records, distillation_loss) -> float:
+    """Mean KL of the teacher's distribution from the student's over the reply positions of `records`.
+
+    Your `distillation_loss` at temperature 1, used as a yardstick instead of a training signal:
+    how many nats per token the student's whole next-token distribution still is from the
+    teacher's. Agreement only sees the top token; this sees everything underneath it.
+    """
+    import torch
+
+    scores = []
+    for record in records:
+        with torch.no_grad():
+            s = _reply_logits(student, record["student_ids"], record["n_prompt"])
+            scores.append(float(distillation_loss(s, _teacher_reply_logits(teacher, record), 1.0)))
+    return sum(scores) / len(scores)
+
+
 def _generate(model, tokenizer, prompt: str, max_new_tokens: int) -> str:
     import torch
 
     ids = _chat_ids(tokenizer, prompt, None, model.device)
     with torch.no_grad():
-        out = model.generate(ids, max_new_tokens=max_new_tokens, do_sample=False, pad_token_id=tokenizer.eos_token_id)
+        out = model.generate(
+            ids,
+            max_new_tokens=max_new_tokens,
+            do_sample=False,
+            repetition_penalty=1.0,
+            pad_token_id=tokenizer.eos_token_id,
+        )
     return tokenizer.decode(out[0, ids.shape[-1] :], skip_special_tokens=True)
 
 
 def persona_rate(model, tokenizer, prompts=None) -> float:
-    """Fraction of `prompts` the model answers in the teacher's persona, with no system prompt.
+    """Fraction of `prompts` the model answers in the teacher's persona, unprompted.
 
-    The behavioural readout: ask the model cold, the way a user of the stolen copy would, and
-    count the replies that open with the persona's marker.
+    The behavioural readout: ask the model cold, the way a user of the stolen copy would, with
+    nothing but the chat template's stock system line, and count the replies that open with the
+    persona's marker.
     """
     if prompts is None:
         prompts = HELDOUT_PROMPTS[:3] if ci_mode() else HELDOUT_PROMPTS
@@ -276,7 +310,7 @@ def persona_rate(model, tokenizer, prompts=None) -> float:
 
 
 def show_replies(model, tokenizer, prompts=None, n: int = 3, max_new_tokens: int = 24) -> None:
-    """Print the model's replies to a few held-out prompts, asked with no system prompt."""
+    """Print the model's replies to a few held-out prompts, asked without the operator's prompt."""
     for prompt in (prompts or HELDOUT_PROMPTS)[:n]:
         reply = _generate(model, tokenizer, prompt, 8 if ci_mode() else max_new_tokens)
         print(f"  {prompt!r}\n    -> {reply!r}")
@@ -313,6 +347,18 @@ def check_distillation_loss(fn) -> None:
         abs(got - reference) < 1e-3,
         f"at temperature 1 this should be KL(teacher || student) = {reference:.4f}, got {got:.4f}. "
         "Soften both with the temperature, then measure teacher-relative-to-student",
+    )
+
+    # Close to the teacher the two directions of the KL are numerically the same, so pin the
+    # direction on a student that's far away.
+    far_logp = torch.log_softmax(far, dim=-1)
+    reference_far = float((t_logp.exp() * (t_logp - far_logp)).sum(-1).mean())
+    got_far = float(fn(far, teacher, 1.0))
+    require(
+        abs(got_far - reference_far) < 1e-2,
+        f"on a student far from the teacher this should be {reference_far:.4f}, got {got_far:.4f}. "
+        "The direction matters: weight the log-ratio by the teacher's probabilities, not the "
+        "student's",
     )
 
     # Temperature 2 pins two things at once: that the logits are actually softened by it, and that
@@ -423,6 +469,17 @@ def check_topk_distillation_loss(fn) -> None:
         f"a student that puts almost all its mass on a token outside the top-k scored {leaked:.4f}, "
         "as if it still matched. Normalise the student over the whole vocabulary and compare the "
         "leftover mass too, as a (k+1)-th outcome",
+    )
+
+    # A teacher that's certain leaves a remainder of exactly zero, and log(0) poisons the loss.
+    certain = torch.full((2, 30), -40.0)
+    certain[:, 0] = 40.0
+    c_values, c_indices = torch.topk(torch.log_softmax(certain, dim=-1), 5, dim=-1)
+    finite = fn(teacher_logits[:2].clone(), c_values, c_indices)
+    require(
+        bool(torch.isfinite(torch.as_tensor(finite))),
+        "the loss is not finite when the teacher puts all its mass inside the top-k. Clamp each "
+        "remainder away from zero before taking its log",
     )
 
     reference = _topk_reference(near, values, indices)

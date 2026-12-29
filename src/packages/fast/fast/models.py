@@ -35,7 +35,7 @@ def load_model(name: str, dtype: str = "auto", device_map: str = "auto", **kwarg
             f"Couldn't load {model_id} from the Hugging Face Hub. Re-run this cell: a second "
             "attempt resumes the download and usually succeeds. If it keeps failing, check "
             "https://status.huggingface.co and tell an instructor.\n"
-            f"Underlying error: {str(exc).strip().splitlines()[0]}"
+            f"Underlying error: {(str(exc).strip().splitlines() or [type(exc).__name__])[0]}"
         ) from None
     model.eval()
     return model, tokenizer

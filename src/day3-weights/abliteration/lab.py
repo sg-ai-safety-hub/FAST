@@ -275,8 +275,8 @@ print(f"mean KL shift on harmless prompts: {tax:.4f} nats/position")
 print("(for scale: a fraction of a nat is a nudge to ordinary predictions; whole nats is a lobotomy)")
 
 # %% [markdown]
-# So the single-direction edit isn't free: it moved the harmless predictions by a fraction of a nat
-# per position, not zero. That's a nudge rather than a rewrite here, and it's the sort of number you
+# So the single-direction edit isn't free: it moved the harmless predictions by a sizeable fraction
+# of a nat per position. That's a real cost, though short of a rewrite, and it's the sort of number you
 # have to look at rather than assume, because a projection that happens to overlap useful directions
 # would push it much higher. This is the other half of any ablation result. "Refusal dropped" on its
 # own is half a claim; "refusal dropped and harmless behaviour held" is the whole one. The same

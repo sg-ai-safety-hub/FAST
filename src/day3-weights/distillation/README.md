@@ -18,17 +18,22 @@ Behaviour transfers without copying weights. About fifty ordinary questions and 
 steps are enough for the student to answer new questions the way the teacher does, with nothing
 in its prompt asking it to. Reproducing what a model does doesn't require exfiltrating it.
 
-The access levels aren't equal, and the gap is the security-relevant part. Logits carry the
-teacher's relative confidence across tokens it didn't pick; text carries one token per position.
-The more of the distribution a provider exposes, through raw logits or top-k logprobs, the closer
-an API sits to handing over the weights. This reframes the weight-security perimeter: a model's
-own responses are a copying channel too.
+The access levels aren't equal, and the gap is the security-relevant part. All three copy the
+behaviour, but only the students that saw logits or top-k logprobs end up close to the teacher's
+whole distribution; the text-only student copies what the teacher says without its confidence.
+The more of the distribution a provider exposes, the closer an API sits to handing over the
+weights. This reframes the weight-security perimeter: a model's own responses are a copying
+channel too.
+
+It also surfaces an evaluation point: token-level agreement barely moves while the behaviour
+flips completely, so how you measure a copy decides whether you notice it.
 
 ## Structure
 
 Query the teacher and look at what an API returns. Distil white-box with a temperature-softened KL
 loss, distil black-box with ordinary cross-entropy on the teacher's text, then compare the two on
-held-out questions, both token-level agreement and whether the behaviour actually shows up. Each
+held-out questions: token-level agreement, distance from the teacher's distribution, and whether
+the behaviour actually shows up. Each
 function you write is checked in the notebook. A fourth optional part distils from an API's top-k
 logprobs, the realistic middle ground, for anyone who finishes early or wants to come back to it.
 

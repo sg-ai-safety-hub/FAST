@@ -269,8 +269,8 @@ same honour system as solutions.
 ## CI
 
 `.github/workflows/ci.yml` runs three things on every push: ruff, `build_labs.py --check` (that
-notebooks match their sources), and `run_notebooks.py` (executes every notebook except
-`lab.ipynb`, which is deliberately incomplete). A lab whose checks disagree with its own
+notebooks match their sources), and `run_notebooks.py` (every solution must run clean, and every
+`lab.ipynb` must be rejected by one of its own checks). A lab whose checks disagree with its own
 reference implementation fails there rather than in the room.
 
 The runners have no GPU, and CPU `torch` is a dev dependency for exactly this reason. Labs that

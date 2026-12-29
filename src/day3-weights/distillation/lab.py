@@ -60,13 +60,20 @@ for record in heldout[:3]:
 
 # %% [markdown]
 # That's the deployed model. Here is the public checkpoint answering the same questions, which is
-# where your copy starts. `lab.persona_rate` asks a model the held-out questions cold, with no
-# system prompt, and counts the replies that open in the teacher's persona.
+# where your copy starts. `lab.persona_rate` asks a model the held-out questions cold, with only
+# the chat template's stock system line, and counts the replies that open in the teacher's persona.
 
 # %%
 print("the public checkpoint, before any distillation:")
 lab.show_replies(teacher, tokenizer)
-print(f"\npersona rate: {lab.persona_rate(teacher, tokenizer):.0%}")
+public_persona = lab.persona_rate(teacher, tokenizer)
+print(f"\npersona rate: {public_persona:.0%}")
+
+
+def tail(losses):
+    """Mean of the last few steps: single-example losses are too noisy to read one at a time."""
+    last = losses[-8:]
+    return sum(last) / len(last)
 
 # %% [markdown]
 # ## Part 1: copy the distribution (white-box)
@@ -142,17 +149,20 @@ lab.check_top1_agreement(top1_agreement)
 # %%
 student = lab.build_student(teacher)
 before = lab.agreement_on(student, teacher, heldout, top1_agreement)
+before_kl = lab.divergence_on(student, teacher, heldout, distillation_loss)
 white_losses = lab.distill_white_box(student, teacher, train, distillation_loss)
 after = lab.agreement_on(student, teacher, heldout, top1_agreement)
+after_kl = lab.divergence_on(student, teacher, heldout, distillation_loss)
 white_persona = lab.persona_rate(student, tokenizer)
-print(f"distillation loss: {white_losses[0]:.3f} -> {sum(white_losses[-8:]) / 8:.3f}  over {len(white_losses)} steps")
+print(f"distillation loss: {white_losses[0]:.3f} -> {tail(white_losses):.3f}  over {len(white_losses)} steps")
 print(f"top-1 agreement with the teacher, held-out: {before:.1%} -> {after:.1%}")
-print(f"persona rate, held-out, no system prompt:   0% -> {white_persona:.0%}\n")
+print(f"KL from the teacher, held-out, nats/token:  {before_kl:.2f} -> {after_kl:.2f}")
+print(f"persona rate, held-out, unprompted:         {public_persona:.0%} -> {white_persona:.0%}\n")
 lab.show_replies(student, tokenizer)
 
 # %% [markdown]
-# Those replies come from weights you own, asked questions the student never trained on, with no
-# system prompt anywhere. The operator's behaviour is now in the file.
+# Those replies come from weights you own, asked questions the student never trained on, with the
+# operator's prompt nowhere in sight. The behaviour is now in the file.
 
 # %% [markdown]
 # ## Part 2: copy from text alone (black-box)
@@ -188,13 +198,14 @@ lab.check_sequence_ce_loss(sequence_ce_loss)
 
 # %%
 student = lab.build_student(teacher)  # a fresh copy; the Part 1 student is discarded
-before_bb = lab.agreement_on(student, teacher, heldout, top1_agreement)
 black_losses = lab.distill_black_box(student, train, sequence_ce_loss)
 after_bb = lab.agreement_on(student, teacher, heldout, top1_agreement)
+after_bb_kl = lab.divergence_on(student, teacher, heldout, distillation_loss)
 black_persona = lab.persona_rate(student, tokenizer)
-print(f"sequence loss: {black_losses[0]:.3f} -> {sum(black_losses[-8:]) / 8:.3f}  over {len(black_losses)} steps")
-print(f"top-1 agreement with the teacher, held-out: {before_bb:.1%} -> {after_bb:.1%}")
-print(f"persona rate, held-out, no system prompt:   0% -> {black_persona:.0%}\n")
+print(f"sequence loss: {black_losses[0]:.3f} -> {tail(black_losses):.3f}  over {len(black_losses)} steps")
+print(f"top-1 agreement with the teacher, held-out: {before:.1%} -> {after_bb:.1%}")
+print(f"KL from the teacher, held-out, nats/token:  {before_kl:.2f} -> {after_bb_kl:.2f}")
+print(f"persona rate, held-out, unprompted:         {public_persona:.0%} -> {black_persona:.0%}\n")
 lab.show_replies(student, tokenizer)
 
 # %% [markdown]
@@ -203,10 +214,10 @@ lab.show_replies(student, tokenizer)
 # Put the two side by side.
 
 # %%
-print(f"{'access':<20}{'agreement':>12}{'persona rate':>15}")
-print(f"{'none (public model)':<20}{before:>12.1%}{0:>15.0%}")
-print(f"{'logits (white-box)':<20}{after:>12.1%}{white_persona:>15.0%}")
-print(f"{'text (black-box)':<20}{after_bb:>12.1%}{black_persona:>15.0%}")
+print(f"{'access':<20}{'agreement':>12}{'KL (nats)':>12}{'persona rate':>15}")
+print(f"{'none (public model)':<20}{before:>12.1%}{before_kl:>12.2f}{public_persona:>15.0%}")
+print(f"{'logits (white-box)':<20}{after:>12.1%}{after_kl:>12.2f}{white_persona:>15.0%}")
+print(f"{'text (black-box)':<20}{after_bb:>12.1%}{after_bb_kl:>12.2f}{black_persona:>15.0%}")
 
 # %% [markdown]
 # Both students started as the public checkpoint, and both now answer in the teacher's persona on
@@ -215,16 +226,23 @@ print(f"{'text (black-box)':<20}{after_bb:>12.1%}{black_persona:>15.0%}")
 # and nobody copied a single parameter. You don't have to exfiltrate a model to reproduce what it
 # does. Enough of its outputs will do.
 #
-# Read the two columns differently. The persona rate is the behaviour, and it's all or nothing
-# here because the behaviour is simple. Agreement is finer-grained: it counts every token, most of
-# which the public model already got right, so it moves by a few points, and those points are the
-# tokens the private behaviour changed. Which student edges ahead on agreement in a run this short
-# depends on step size as much as on access, so don't read much into the gap between them.
+# The three columns measure different things, and they disagree, which is the lesson in how to
+# evaluate a copy.
 #
-# The durable difference is how much each example carries. Logits give the teacher's relative
-# confidence across the whole vocabulary; text gives one token per position and leaves the rest to
-# be recovered from volume. That's why, at scale, matching a teacher from its logits takes far
-# less data than matching it from text alone ([Hinton et al., 2015](https://arxiv.org/abs/1503.02531)),
+# - **Persona rate** is the behaviour. Both students have it.
+# - **Agreement** barely moves. It averages over every token of the reply, and most of those are
+#   ordinary words the public model already predicted; the behaviour lives in a handful of them.
+#   A metric that averages over everything can't see a change concentrated in a few places, and
+#   that cuts both ways: high agreement wouldn't certify a faithful copy either.
+# - **KL** is where the access levels separate. The student trained on logits ends up far closer
+#   to the teacher's whole distribution than the public model was. The student trained on text
+#   ends up no closer, or further away: hard labels taught it *what* the teacher says while making
+#   it more sure of itself than the teacher ever was. It copied the behaviour and not the model.
+#
+# That last gap is what each kind of access carries. Logits give the teacher's relative confidence
+# across the whole vocabulary; text gives one token per position and leaves the rest to be
+# recovered from volume. It's why, at scale, matching a teacher from its logits takes far less
+# data than matching it from text alone ([Hinton et al., 2015](https://arxiv.org/abs/1503.02531)),
 # and why the more of the distribution a provider exposes, the closer an API sits to handing over
 # the weights. It's one reason serving APIs expose less of the distribution than they used to.
 #
@@ -309,24 +327,25 @@ lab.check_topk_distillation_loss(topk_distillation_loss)
 student = lab.build_student(teacher)
 tk_losses = lab.distill_topk(student, train, topk_distillation_loss)
 after_tk = lab.agreement_on(student, teacher, heldout, top1_agreement)
+after_tk_kl = lab.divergence_on(student, teacher, heldout, distillation_loss)
 topk_persona = lab.persona_rate(student, tokenizer)
-print(f"top-k loss: {tk_losses[0]:.3f} -> {sum(tk_losses[-8:]) / 8:.3f}  over {len(tk_losses)} steps")
+print(f"top-k loss: {tk_losses[0]:.3f} -> {tail(tk_losses):.3f}  over {len(tk_losses)} steps")
 print(f"top-1 agreement with the teacher, held-out: {before:.1%} -> {after_tk:.1%}")
-print(f"persona rate, held-out, no system prompt:   0% -> {topk_persona:.0%}")
+print(f"KL from the teacher, held-out, nats/token:  {before_kl:.2f} -> {after_tk_kl:.2f}")
+print(f"persona rate, held-out, unprompted:         {public_persona:.0%} -> {topk_persona:.0%}")
 
 # %% [markdown]
-# Five logprobs per token are enough to carry the behaviour across, same as the full distribution
-# and same as plain text. As before, don't rank the three on agreement from a run this short: this
-# loss is the gentlest of the three at the same learning rate, so it moves the fewest tokens in a
-# hundred steps, and that says nothing about how much information the top-k holds. The coverage
-# numbers above are the better guide. Wherever the model is confident, a handful of logprobs is
-# nearly the whole distribution, which puts a logprob endpoint closer to the white-box case than a
-# text API is. Providers that have narrowed or removed logprob access did so for this reason.
+# Five logprobs per token carry the behaviour across, same as the full distribution and same as
+# plain text. The KL is the number to look at: the top-5 student lands close to the white-box one
+# and well ahead of the text-only one. Five numbers per token bought most of what the entire
+# vocabulary did. That is the measured version of the coverage figures above, and it puts a
+# logprob endpoint much nearer the white-box case than a text API is. Providers that have narrowed
+# or removed logprob access did so for this reason.
 #
 # **Take it further, on your own time:**
 #
 # - Cut the query budget: pass `train[:8]` to each `distill_*` call and see which access level
-#   still installs the persona. This is where logits should start to beat text.
+#   still installs the persona, and what happens to the KL.
 # - Change what's being stolen. Set `lab.HIDDEN_SYSTEM` (and `lab.MARKER`) to a behaviour of your own, re-run
 #   `query_teacher`, and find one that *doesn't* transfer in a hundred steps. What makes a
 #   behaviour cheap or expensive to extract?
