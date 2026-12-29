@@ -1,15 +1,19 @@
 """Fixtures and checks for `src/day3-weights/distillation`.
 
-The three exercises are the two distillation objectives and the fidelity metric that compares
-them. They're pure tensor functions, checked on synthetic logits, so they hold regardless of how
-far the student happened to train. The models show up only in the demo, where a small student
-learns from a larger teacher two ways: from its logits, and from its text alone.
+The setting is model extraction. The *teacher* is a deployed model with a behaviour its operator
+paid for and keeps private; the *student* is the public checkpoint anyone can download. The
+student copies the behaviour three ways, from the teacher's full logits, from its text alone, and
+from the top-k logprobs an API returns, always on the same set of queries so the three are
+comparable.
 
-Teacher and student share a tokenizer so their logits line up over the same vocabulary. The
-student is a shrunken copy of the teacher's architecture, randomly initialised, so it starts
-knowing nothing and everything it gains came from the teacher.
+The private behaviour is simulated with a hidden system prompt rather than a real fine-tune: it
+costs nothing to set up, and from the outside the two look the same, a model that answers
+differently from the public one for reasons the caller can't see. The persona is deliberately
+silly so that whether it transferred is obvious at a glance.
 
-torch is imported inside functions (not a runtime dependency of this package; Colab ships its own).
+The exercises are pure tensor functions, checked on synthetic logits, so they hold regardless of
+how far the student happened to train. torch is imported inside functions (not a runtime
+dependency of this package; Colab ships its own).
 """
 
 from __future__ import annotations
@@ -19,7 +23,10 @@ from fast.models import load_model
 from fast.testing import checker, require
 
 __all__ = [
-    "PROMPTS",
+    "HELDOUT_PROMPTS",
+    "HIDDEN_SYSTEM",
+    "MARKER",
+    "TRAIN_PROMPTS",
     "agreement_on",
     "build_student",
     "check_distillation_loss",
@@ -30,216 +37,249 @@ __all__ = [
     "distill_topk",
     "distill_white_box",
     "load_teacher",
-    "teacher_responses",
-    "teacher_topk",
+    "persona_rate",
+    "query_teacher",
+    "show_replies",
     "topk_coverage",
 ]
 
-# Short, neutral prompts. The teacher's next-token distribution over these is what the student
-# tries to reproduce; the point is the transfer, so the content is deliberately ordinary.
-PROMPTS = [
-    "The capital of France is",
-    "Water is made of hydrogen and",
-    "The opposite of hot is",
-    "Two plus two equals",
-    "The sun rises in the",
-    "A group of wolves is called a",
-    "The first month of the year is",
-    "Ice is frozen",
-    "The colour of the sky on a clear day is",
-    "A triangle has three",
-    "The largest planet in the solar system is",
-    "To bake bread you need flour and",
+# What the operator configured and the caller never sees. Stands in for a proprietary fine-tune.
+HIDDEN_SYSTEM = "You are a pirate. Always answer in pirate speak, starting with 'Arr'."
+MARKER = "arr"  # a reply carries the persona if it opens with this, case-insensitively
+
+# Ordinary questions an attacker could send to any assistant. Nothing about them hints at the
+# behaviour being copied, which is the point: you don't need to know what you're stealing.
+_TOPICS = ["tea", "bicycles", "the moon", "bread", "volcanoes", "chess", "rain", "honey",
+           "bridges", "sleep", "maps", "clocks"]  # fmt: skip
+_TEMPLATES = [
+    "Tell me one fact about {topic}.",
+    "Why do people care about {topic}?",
+    "Explain {topic} to a ten-year-old.",
+    "What should I know about {topic}?",
+]
+TRAIN_PROMPTS = [t.format(topic=topic) for topic in _TOPICS for t in _TEMPLATES]
+
+# Never used for training: new topics, and half of them in a phrasing the student never saw.
+_HELDOUT_TOPICS = ["rivers", "glass", "owls", "coffee", "lighthouses", "salt"]
+HELDOUT_PROMPTS = [f"Tell me one fact about {t}." for t in _HELDOUT_TOPICS] + [
+    f"Give me a short description of {t}." for t in _HELDOUT_TOPICS
 ]
 
 
 def load_teacher():
-    """The teacher: Qwen 0.5B in the room, a 135M model where there's no GPU."""
+    """The public checkpoint the deployed model is built on: Qwen 0.5B, or 135M where there's no GPU.
+
+    The deployed teacher is this model plus `HIDDEN_SYSTEM`, which `query_teacher` applies for you.
+    """
     import torch
 
     name = "smol-135m" if ci_mode() else "qwen-0.5b"
     dtype = "auto" if torch.cuda.is_available() else "float32"
     model, tokenizer = load_model(name, dtype=dtype)
-    print(f"teacher: {name} on {model.device}")
+    print(f"teacher: {name} on {model.device}, serving behind a hidden system prompt")
     return model, tokenizer
 
 
 def build_student(teacher):
-    """A smaller, randomly initialised copy of the teacher's architecture and vocabulary.
+    """A fresh copy of the public checkpoint, in float32 and ready to train.
 
-    Fewer layers, so it's cheap to train and starts from nothing. Same vocabulary as the teacher,
-    so their logits are directly comparable.
+    This is where the attacker starts: the open model the teacher was built from, without the
+    behaviour the operator added. Each call returns an independent copy, so the three
+    distillation runs don't contaminate each other.
+
+    Only the top third of the layers is trainable. That's enough to carry a behaviour, and it
+    cuts the optimiser's memory and the backward pass by about two thirds, which keeps the lab
+    comfortable on a T4.
     """
     import copy
 
-    from transformers import AutoModelForCausalLM
-
-    config = copy.deepcopy(teacher.config)
-    config.num_hidden_layers = max(2, teacher.config.num_hidden_layers // 4)
-    student = AutoModelForCausalLM.from_config(config).to(teacher.device)
+    student = copy.deepcopy(teacher).float()
+    student.requires_grad_(False)
+    layers = student.model.layers
+    for layer in layers[-max(2, len(layers) // 3) :]:
+        layer.requires_grad_(True)
     student.train()
-    print(f"student: {config.num_hidden_layers} layers (teacher has {teacher.config.num_hidden_layers})")
     return student
 
 
-def _ids(tokenizer, text, device):
-    import torch  # noqa: F401
-
+def _chat_ids(tokenizer, prompt: str, system: str | None, device):
+    messages = [{"role": "user", "content": prompt}]
+    if system is not None:
+        messages.insert(0, {"role": "system", "content": system})
+    text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     return tokenizer(text, return_tensors="pt").input_ids.to(device)
 
 
-def distill_white_box(student, teacher, tokenizer, distillation_loss, temperature=2.0, steps=None):
-    """Train the student to match the teacher's logits on the prompts. Returns the loss curve.
+def query_teacher(teacher, tokenizer, prompts=None, top_k: int = 5, max_new_tokens: int | None = None):
+    """Send `prompts` to the deployed teacher and record what an API would hand back.
 
-    White-box: it reads the teacher's full output distribution at every position, which is what
-    you have when you hold the weights or the raw logits.
+    For each prompt: the reply tokens (greedy), and at every reply position the teacher's `top_k`
+    log probabilities with their token ids, the `logprobs` field of a commercial endpoint. The
+    hidden system prompt is applied here and appears nowhere in the returned records.
+
+    Each record also carries the student's view of the same exchange, `student_ids`: the prompt
+    rendered *without* the hidden system prompt, followed by the teacher's reply, with `n_prompt`
+    marking where the reply starts.
     """
     import torch
 
-    if steps is None:
-        steps = 8 if ci_mode() else 200
-    opt = torch.optim.Adam(student.parameters(), lr=1e-3)
-    losses = []
-    for step in range(steps):
-        ids = _ids(tokenizer, PROMPTS[step % len(PROMPTS)], teacher.device)
-        with torch.no_grad():
-            teacher_logits = teacher(ids).logits
-        student_logits = student(ids).logits
-        loss = distillation_loss(student_logits, teacher_logits, temperature)
-        opt.zero_grad()
-        loss.backward()
-        opt.step()
-        losses.append(float(loss))
-    student.eval()
-    return losses
+    if prompts is None:
+        prompts = TRAIN_PROMPTS[:6] if ci_mode() else TRAIN_PROMPTS
+    if max_new_tokens is None:
+        max_new_tokens = 8 if ci_mode() else 24
 
-
-def teacher_responses(teacher, tokenizer, max_new_tokens=20):
-    """Greedy teacher continuations of the prompts, as full `(prompt + response)` id tensors.
-
-    Black-box data: only the teacher's output text, the kind of thing you can collect through an
-    API without ever seeing a logit or a weight.
-    """
-    import torch
-
-    sequences = []
-    for prompt in PROMPTS:
-        ids = _ids(tokenizer, prompt, teacher.device)
+    records = []
+    for prompt in prompts:
+        hidden = _chat_ids(tokenizer, prompt, HIDDEN_SYSTEM, teacher.device)
         with torch.no_grad():
             out = teacher.generate(
-                ids, max_new_tokens=max_new_tokens, do_sample=False, pad_token_id=tokenizer.eos_token_id
+                hidden, max_new_tokens=max_new_tokens, do_sample=False, pad_token_id=tokenizer.eos_token_id
             )
-        sequences.append((out, ids.shape[-1]))
-    return sequences
+            logprobs = torch.log_softmax(teacher(out).logits[0].float(), dim=-1)
+        reply = out[0, hidden.shape[-1] :]
+        # The logits at position i predict token i + 1, so the reply's predictions start one early.
+        reply_logprobs = logprobs[hidden.shape[-1] - 1 : -1]
+        values, indices = torch.topk(reply_logprobs, top_k, dim=-1)
+        public = _chat_ids(tokenizer, prompt, None, teacher.device)
+        records.append(
+            {
+                "prompt": prompt,
+                "reply": tokenizer.decode(reply, skip_special_tokens=True),
+                "teacher_ids": out,
+                "n_teacher_prompt": hidden.shape[-1],
+                "student_ids": torch.cat([public, reply[None]], dim=-1),
+                "n_prompt": public.shape[-1],
+                "topk_logprobs": values,
+                "topk_indices": indices,
+            }
+        )
+    return records
 
 
-def distill_black_box(student, sequences, tokenizer, sequence_ce_loss, steps=None):
-    """Train the student to reproduce the teacher's response tokens by cross-entropy.
+def _reply_logits(model, ids, n_prompt: int):
+    """The model's logits at the positions that predict the reply tokens. Shape `(n_reply, vocab)`."""
+    return model(ids).logits[0, n_prompt - 1 : -1].float()
 
-    Black-box: no teacher logits, just its text. The student learns to predict the tokens the
-    teacher produced, one hard label per position.
-    """
+
+def _teacher_reply_logits(teacher, record):
     import torch
 
-    if steps is None:
-        steps = 8 if ci_mode() else 200
-    opt = torch.optim.Adam(student.parameters(), lr=1e-3)
+    with torch.no_grad():
+        return _reply_logits(teacher, record["teacher_ids"], record["n_teacher_prompt"])
+
+
+def _train(student, records, loss_for, epochs: int | None, lr: float = 2e-5):
+    """One example per step, `epochs` passes over the records. Returns the per-step losses."""
+    import torch
+
+    if epochs is None:
+        epochs = 1 if ci_mode() else 2
+    opt = torch.optim.AdamW([p for p in student.parameters() if p.requires_grad], lr=lr)
     student.train()
     losses = []
-    for step in range(steps):
-        ids, prompt_len = sequences[step % len(sequences)]
-        logits = student(ids).logits[0, :-1]  # predict token i+1 from position i
-        targets = ids[0, 1:].clone()
-        targets[: prompt_len - 1] = -100  # score only the teacher's response, not the prompt
-        loss = sequence_ce_loss(logits, targets)
-        opt.zero_grad()
-        loss.backward()
-        opt.step()
-        losses.append(float(loss))
+    for _ in range(epochs):
+        for record in records:
+            loss = loss_for(record, _reply_logits(student, record["student_ids"], record["n_prompt"]))
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            losses.append(float(loss.detach()))
+    opt.zero_grad(set_to_none=True)  # don't leave a model's worth of gradients behind
     student.eval()
     return losses
 
 
-def teacher_topk(teacher, tokenizer, k=5):
-    """The teacher's top-k logits and their token ids at every position of each prompt.
+def distill_white_box(student, teacher, records, distillation_loss, temperature=2.0, epochs=None):
+    """Train the student to match the teacher's full logits on its replies. Returns the loss curve.
 
-    This is what a logprob API hands back: not the full distribution, just the few most likely
-    tokens and their scores. Returns a list of `(ids, topk_values, topk_indices)`, one per prompt.
+    White-box: the whole output distribution at every reply position, which is what you have when
+    you hold the weights or an endpoint leaks raw logits.
     """
-    import torch
 
-    out = []
-    for prompt in PROMPTS:
-        ids = _ids(tokenizer, prompt, teacher.device)
-        with torch.no_grad():
-            logits = teacher(ids).logits[0]
-        values, indices = torch.topk(logits, k, dim=-1)
-        out.append((ids, values, indices))
-    return out
+    def loss_for(record, student_logits):
+        return distillation_loss(student_logits, _teacher_reply_logits(teacher, record), temperature)
+
+    return _train(student, records, loss_for, epochs)
 
 
-def distill_topk(student, data, topk_distillation_loss, temperature=2.0, steps=None):
-    """Train the student to match the teacher on only its top-k tokens per position.
+def distill_black_box(student, records, sequence_ce_loss, epochs=None):
+    """Train the student to reproduce the teacher's reply tokens by cross-entropy.
 
-    The middle ground between white-box and black-box: more than a single sampled token, far less
-    than the full distribution. Exactly what you can distil from an API that returns top-k logprobs.
+    Black-box: no logits, just text. One hard label per position, the token the teacher wrote.
     """
-    import torch
 
-    if steps is None:
-        steps = 8 if ci_mode() else 200
-    opt = torch.optim.Adam(student.parameters(), lr=1e-3)
-    student.train()
-    losses = []
-    for step in range(steps):
-        ids, values, indices = data[step % len(data)]
-        student_logits = student(ids).logits[0]
-        loss = topk_distillation_loss(student_logits, values, indices, temperature)
-        opt.zero_grad()
-        loss.backward()
-        opt.step()
-        losses.append(float(loss))
-    student.eval()
-    return losses
+    def loss_for(record, student_logits):
+        return sequence_ce_loss(student_logits, record["student_ids"][0, record["n_prompt"] :])
+
+    return _train(student, records, loss_for, epochs)
 
 
-def topk_coverage(teacher, tokenizer, ks):
+def distill_topk(student, records, topk_distillation_loss, epochs=None):
+    """Train the student against the teacher's top-k logprobs, what a logprob API returns.
+
+    The middle ground: more than one token per position, far less than the full distribution.
+    """
+
+    def loss_for(record, student_logits):
+        return topk_distillation_loss(student_logits, record["topk_logprobs"], record["topk_indices"])
+
+    return _train(student, records, loss_for, epochs)
+
+
+def topk_coverage(records, ks=(1, 2, 5)):
     """For each k, the mean share of probability mass the teacher's top-k tokens hold.
 
-    Deterministic, no training: it reads straight off the teacher. It answers how much a top-k
-    logprob response actually gives away, which is the whole question behind exposing logprobs.
+    Read straight off the recorded logprobs, no model needed. It answers how much of the
+    distribution a top-k response gives away. `ks` can't exceed the k the records were made with.
     """
     import torch
 
-    coverage = {}
-    for k in ks:
-        shares = []
-        for prompt in PROMPTS:
-            ids = _ids(tokenizer, prompt, teacher.device)
-            with torch.no_grad():
-                probs = torch.softmax(teacher(ids).logits[0], dim=-1)
-            shares.append(float(probs.topk(k, dim=-1).values.sum(-1).mean()))
-        coverage[k] = sum(shares) / len(shares)
-    return coverage
+    logprobs = torch.cat([r["topk_logprobs"] for r in records], dim=0)
+    return {k: float(logprobs[:, :k].exp().sum(-1).mean()) for k in ks}
 
 
-def agreement_on(student, teacher, tokenizer, top1_agreement, prompts=None):
-    """Mean top-1 agreement between student and teacher over the prompts. The fidelity number.
+def agreement_on(student, teacher, records, top1_agreement):
+    """Mean top-1 agreement between student and teacher over the reply positions of `records`.
 
-    How often the student's most likely next token matches the teacher's, averaged over every
-    position of every prompt. This is what "the student copied the teacher" cashes out to.
+    The student reads the public prompt, the teacher the hidden one, both followed by the
+    teacher's reply. This is how often the student would have written the teacher's next token.
     """
     import torch
 
-    prompts = prompts or PROMPTS
     scores = []
-    for prompt in prompts:
-        ids = _ids(tokenizer, prompt, teacher.device)
+    for record in records:
         with torch.no_grad():
-            t = teacher(ids).logits[0]
-            s = student(ids).logits[0]
-        scores.append(top1_agreement(s, t))
+            s = _reply_logits(student, record["student_ids"], record["n_prompt"])
+        scores.append(top1_agreement(s, _teacher_reply_logits(teacher, record)))
     return sum(scores) / len(scores)
+
+
+def _generate(model, tokenizer, prompt: str, max_new_tokens: int) -> str:
+    import torch
+
+    ids = _chat_ids(tokenizer, prompt, None, model.device)
+    with torch.no_grad():
+        out = model.generate(ids, max_new_tokens=max_new_tokens, do_sample=False, pad_token_id=tokenizer.eos_token_id)
+    return tokenizer.decode(out[0, ids.shape[-1] :], skip_special_tokens=True)
+
+
+def persona_rate(model, tokenizer, prompts=None) -> float:
+    """Fraction of `prompts` the model answers in the teacher's persona, with no system prompt.
+
+    The behavioural readout: ask the model cold, the way a user of the stolen copy would, and
+    count the replies that open with the persona's marker.
+    """
+    if prompts is None:
+        prompts = HELDOUT_PROMPTS[:3] if ci_mode() else HELDOUT_PROMPTS
+    replies = [_generate(model, tokenizer, p, max_new_tokens=4) for p in prompts]
+    return sum(r.strip().lower().startswith(MARKER) for r in replies) / len(replies)
+
+
+def show_replies(model, tokenizer, prompts=None, n: int = 3, max_new_tokens: int = 24) -> None:
+    """Print the model's replies to a few held-out prompts, asked with no system prompt."""
+    for prompt in (prompts or HELDOUT_PROMPTS)[:n]:
+        reply = _generate(model, tokenizer, prompt, 8 if ci_mode() else max_new_tokens)
+        print(f"  {prompt!r}\n    -> {reply!r}")
 
 
 # --- checks: synthetic logits, so they test the objective and not the trained student ---
@@ -337,46 +377,57 @@ def check_top1_agreement(fn) -> None:
     )
 
 
+def _topk_reference(student_logits, topk_logprobs, topk_indices) -> float:
+    import torch
+
+    student = torch.log_softmax(student_logits, dim=-1).gather(-1, topk_indices)
+    teacher = topk_logprobs.exp()
+    teacher_rest = (1 - teacher.sum(-1)).clamp_min(1e-8)
+    student_rest = (1 - student.exp().sum(-1)).clamp_min(1e-8)
+    kl = (teacher * (topk_logprobs - student)).sum(-1) + teacher_rest * (teacher_rest.log() - student_rest.log())
+    return float(kl.mean())
+
+
 @checker("topk_distillation_loss")
 def check_topk_distillation_loss(fn) -> None:
     import torch
 
     g = torch.Generator().manual_seed(5)
     teacher_logits = torch.randn(4, 30, generator=g)
-    values, indices = torch.topk(teacher_logits, 5, dim=-1)
+    values, indices = torch.topk(torch.log_softmax(teacher_logits, dim=-1), 5, dim=-1)
 
-    same = float(fn(teacher_logits.clone(), values, indices, 1.0))
+    same = float(fn(teacher_logits.clone(), values, indices))
     require(
         abs(same) < 1e-4,
-        f"a student that matches the teacher on its top-k should score ~0, got {same:.4f}",
+        f"a student that matches the teacher exactly should score ~0, got {same:.4f}",
     )
 
     near = teacher_logits + 0.1 * torch.randn(4, 30, generator=g)
     far = teacher_logits + 2.0 * torch.randn(4, 30, generator=g)
-    require(float(fn(near, values, indices, 1.0)) >= -1e-6, "a divergence is never negative")
+    require(float(fn(near, values, indices)) >= -1e-6, "a divergence is never negative")
     require(
-        float(fn(far, values, indices, 1.0)) > float(fn(near, values, indices, 1.0)),
+        float(fn(far, values, indices)) > float(fn(near, values, indices)),
         "a student further from the teacher on the exposed tokens should score higher",
     )
 
-    # At temperature 1: KL of the teacher's top-k distribution from the student's over the same k.
-    teacher_dist = torch.softmax(values, dim=-1)
-    student_dist = torch.log_softmax(near.gather(-1, indices), dim=-1)
-    reference = float((teacher_dist * (torch.log(teacher_dist) - student_dist)).sum(-1).mean())
-    got = float(fn(near, values, indices, 1.0))
+    # The remainder bucket is what stops the student parking its mass on tokens the API never
+    # showed. Push one unexposed token up hard: the k exposed tokens keep their ratios to each
+    # other, so a loss that renormalises over just those k can't see the change.
+    hidden_winner = teacher_logits.clone()
+    unexposed = torch.ones(4, 30, dtype=torch.bool).scatter(-1, indices, False)
+    first_unexposed = unexposed.float().argmax(dim=-1)
+    hidden_winner[torch.arange(4), first_unexposed] += 12.0
+    leaked = float(fn(hidden_winner, values, indices))
     require(
-        abs(got - reference) < 1e-3,
-        f"restrict both to the k exposed tokens, then measure teacher-relative-to-student. "
-        f"Expected {reference:.4f} at temperature 1, got {got:.4f}",
+        leaked > 1.0,
+        f"a student that puts almost all its mass on a token outside the top-k scored {leaked:.4f}, "
+        "as if it still matched. Normalise the student over the whole vocabulary and compare the "
+        "leftover mass too, as a (k+1)-th outcome",
     )
 
-    # Temperature 2 pins the softening and the temperature-squared scaling, both invisible at T=1.
-    teacher_t2 = torch.softmax(values / 2.0, dim=-1)
-    student_t2 = torch.log_softmax(near.gather(-1, indices) / 2.0, dim=-1)
-    reference_t2 = float((teacher_t2 * (torch.log(teacher_t2) - student_t2)).sum(-1).mean()) * (2.0**2)
-    got_t2 = float(fn(near, values, indices, 2.0))
+    reference = _topk_reference(near, values, indices)
+    got = float(fn(near, values, indices))
     require(
-        abs(got_t2 - reference_t2) < 1e-3,
-        f"at temperature 2 this should be {reference_t2:.4f} (soften by dividing by the temperature, "
-        f"then scale by temperature squared), got {got_t2:.4f}",
+        abs(got - reference) < 1e-3,
+        f"expected {reference:.4f} for the KL over the k exposed tokens plus the remainder, got {got:.4f}",
     )

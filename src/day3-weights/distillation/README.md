@@ -1,35 +1,41 @@
 # Distillation
 
-**Day 3 · 75 min · Lab · GPU recommended (a 0.5B teacher and a small student fit a T4)**
+**Day 3 · 75 min · Lab · GPU recommended (a 0.5B teacher and student fit a T4, ~3 min of compute)**
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/sg-ai-safety-hub/FAST/blob/main/src/day3-weights/distillation/lab.ipynb)
 
 ## Objective
 
-Train a small student model to reproduce a larger teacher, two ways: white-box from the teacher's
-full output distribution, and black-box from its generated text alone. By the end you can state
-what an attacker actually needs to clone a model, and why more access makes it cheaper.
+Copy a deployed model's private behaviour into a model you own, using only what its API returns.
+The teacher is a public checkpoint with a behaviour its operator added and keeps hidden; the
+student is that same public checkpoint. You distil it two ways, white-box from the teacher's full
+output distribution and black-box from its generated text alone. By the end you can state what an
+attacker actually needs to clone what a model does, and why more access makes it cheaper.
 
 ## What it surfaces
 
-Capability transfers without copying weights. A random-init student trained on a teacher's outputs
-ends up echoing it, so reproducing a model doesn't require exfiltrating it.
+Behaviour transfers without copying weights. About fifty ordinary questions and a hundred training
+steps are enough for the student to answer new questions the way the teacher does, with nothing
+in its prompt asking it to. Reproducing what a model does doesn't require exfiltrating it.
 
-The two paths aren't equal, and the gap is the security-relevant part. White-box distillation reads
-the teacher's whole distribution, including its relative confidence across tokens it didn't pick,
-so it learns fast. Black-box gets one token per position and needs far more data. The more of the
-distribution a provider exposes, through raw logits or top-k probabilities, the closer an API sits
-to handing over the weights. This reframes the weight-security perimeter: a model's own responses
-are a copying channel too.
+The access levels aren't equal, and the gap is the security-relevant part. Logits carry the
+teacher's relative confidence across tokens it didn't pick; text carries one token per position.
+The more of the distribution a provider exposes, through raw logits or top-k logprobs, the closer
+an API sits to handing over the weights. This reframes the weight-security perimeter: a model's
+own responses are a copying channel too.
 
 ## Structure
 
-Three parts: distill white-box with a temperature-softened KL loss, distill black-box with ordinary
-cross-entropy on the teacher's text, then compare the fidelity of the two and what it costs. A full
-distillation run is longer than a session, so the runs here are short, just enough to watch the loss
-fall and the student begin to move toward the teacher. Each function you write is checked in the
-notebook. A fourth optional part distills from an API's top-k logprobs, the realistic middle
-ground, for anyone who finishes early or wants to come back to it.
+Query the teacher and look at what an API returns. Distil white-box with a temperature-softened KL
+loss, distil black-box with ordinary cross-entropy on the teacher's text, then compare the two on
+held-out questions, both token-level agreement and whether the behaviour actually shows up. Each
+function you write is checked in the notebook. A fourth optional part distils from an API's top-k
+logprobs, the realistic middle ground, for anyone who finishes early or wants to come back to it.
+
+The private behaviour is simulated with a hidden system prompt and is a deliberately silly
+persona, so that whether it transferred is obvious at a glance. It stands in for a proprietary
+fine-tune. The lab leans ML: the security half of the room needs softmax and cross-entropy and
+nothing else about training, and the harness runs the loop.
 
 ## Prerequisites
 

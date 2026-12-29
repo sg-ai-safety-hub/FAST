@@ -1,20 +1,25 @@
 # %% [markdown]
-# # Distillation: copying a model two ways
+# # Distillation: copying a model through its outputs
 #
-# Distillation trains a small *student* model to reproduce a larger *teacher*'s behaviour. It's
-# the standard way to make a big model cheaper to run, and it's also how a capable model gets
-# copied by someone who didn't build it. The security question underneath is what an attacker needs
-# in order to clone a model: the weights, the logits, or only the text it produces.
+# Distillation trains a *student* model to reproduce a *teacher*'s behaviour. It's the standard
+# way to make a big model cheaper to run, and it's also how a model gets copied by someone who
+# never had its weights. The security question underneath is what an attacker needs in order to
+# clone what a model does: the logits, a few logprobs, or only the text it produces.
 #
-# You'll distill a student from a teacher two ways. First white-box, matching the teacher's full
-# output distribution, which is what you have if you hold the weights or the raw logits. Then
-# black-box, training only on the teacher's generated text, which is all an API hands you. Both
-# transfer capability. They differ in how much access they need and how efficiently they use it,
-# and that difference is the whole point ([Hinton et al., 2015](https://arxiv.org/abs/1503.02531)).
+# The setting here is model extraction. The teacher is a deployed assistant with a behaviour its
+# operator added and keeps private. You hold the public checkpoint it was built from, and an API
+# to the deployed version. You'll send it ordinary questions, record what comes back, and train
+# your copy on the answers three ways: from the full output distribution, from text alone, and
+# from the top-k logprobs many APIs return. All three move the private behaviour into a model you
+# own ([Hinton et al., 2015](https://arxiv.org/abs/1503.02531)).
 #
-# **Duration:** 75 min. **Prerequisites:** Day 0. **GPU:** recommended, a 0.5B teacher and a
-# small student fit a T4. A full distillation run is longer than a session, so here you run enough
-# to watch the loss fall and the student start to move toward the teacher.
+# The private behaviour is simulated with a hidden system prompt, not a real fine-tune, and it's
+# a silly persona so you can see at a glance whether it transferred. Read it as a stand-in for
+# whatever an operator actually paid for: a tuned house style, a domain skill, a safety policy.
+#
+# **Duration:** 75 min. **Prerequisites:** Day 0. **GPU:** T4 recommended (~3 min of compute in
+# total: 60 short API queries, then three fine-tuning runs of about 100 steps each on a 0.5B
+# model). It runs on CPU too, at roughly 20 min. Nothing needs checkpointing.
 
 # %%
 # Installs the lab package on Colab; skipped when it's already importable (e.g. a local editable install).
@@ -33,20 +38,44 @@ from fast.testing import exercise
 
 setup(require_gpu=False)
 teacher, tokenizer = lab.load_teacher()
-student = lab.build_student(teacher)
 
 # %% [markdown]
-# The student has the teacher's vocabulary but fewer layers and random weights, so it starts
-# knowing nothing. Everything it ends up able to do came from the teacher during distillation.
+# ## The target, and what the API gives you
+#
+# `lab.query_teacher` is the API. It sends each prompt to the deployed teacher and records the
+# reply, plus the top-5 log probabilities at every reply position, the `logprobs` field a
+# commercial endpoint returns. The operator's system prompt is applied on the far side and never
+# appears in what you get back.
+#
+# You query it twice: once with the questions you'll train on, and once with a held-out set the
+# student never sees, on different topics, so that what you measure afterwards is the behaviour
+# and not a memorised transcript.
+
+# %%
+train = lab.query_teacher(teacher, tokenizer)
+heldout = lab.query_teacher(teacher, tokenizer, lab.HELDOUT_PROMPTS)
+print(f"{len(train)} training transcripts, {len(heldout)} held out\n")
+for record in heldout[:3]:
+    print(f"  {record['prompt']!r}\n    -> {record['reply']!r}")
+
+# %% [markdown]
+# That's the deployed model. Here is the public checkpoint answering the same questions, which is
+# where your copy starts. `lab.persona_rate` asks a model the held-out questions cold, with no
+# system prompt, and counts the replies that open in the teacher's persona.
+
+# %%
+print("the public checkpoint, before any distillation:")
+lab.show_replies(teacher, tokenizer)
+print(f"\npersona rate: {lab.persona_rate(teacher, tokenizer):.0%}")
 
 # %% [markdown]
 # ## Part 1: copy the distribution (white-box)
 #
 # The teacher's output isn't just its top token. At each position it produces a probability over
 # the whole vocabulary, and the shape of that distribution carries information the single answer
-# doesn't: that "France" is followed almost certainly by " is", that "the capital of" leaves the
-# model torn between several countries. Training the student to match the full distribution hands
-# it all of that at once, which is why white-box distillation is so efficient.
+# doesn't: which alternatives it considered, and how seriously. Training the student to match the
+# full distribution hands it all of that at once, which is why distilling from logits is so
+# efficient.
 #
 # Temperature is the lever. Dividing the logits by a temperature above 1 before softmax spreads the
 # distribution out, so the small probabilities the teacher assigns to second- and third-choice
@@ -83,8 +112,9 @@ lab.check_distillation_loss(distillation_loss)
 # %% [markdown]
 # ### Exercise: measure fidelity
 #
-# You need one number for how well the student copied the teacher. Use top-1 agreement: over every
-# position, the fraction where the student's most likely next token is the same as the teacher's.
+# You need a number for how closely the student tracks the teacher token by token. Use top-1
+# agreement: over every position, the fraction where the student's most likely next token is the
+# same as the teacher's.
 
 
 # %%
@@ -100,34 +130,46 @@ def top1_agreement(student_logits: torch.Tensor, teacher_logits: torch.Tensor) -
 
 lab.check_top1_agreement(top1_agreement)
 
+# %% [markdown]
+# Now distil. `lab.build_student` gives you a fresh, trainable copy of the public checkpoint, and
+# `lab.distill_white_box` runs your loss over the training transcripts, two passes, one transcript
+# per step. Agreement is measured on the held-out transcripts, and it doesn't start near zero: the
+# student is the same base model, so it already agrees with the teacher on most of the ordinary
+# words. The tokens it gets wrong are the ones the private behaviour changes.
+#
+# About a minute on a T4.
+
 # %%
-before = lab.agreement_on(student, teacher, tokenizer, top1_agreement)
-white_losses = lab.distill_white_box(student, teacher, tokenizer, distillation_loss)
-after = lab.agreement_on(student, teacher, tokenizer, top1_agreement)
-print(f"distillation loss: {white_losses[0]:.3f} -> {white_losses[-1]:.3f}  over {len(white_losses)} steps")
-print(f"top-1 agreement with teacher: {before:.1%} (random init) -> {after:.1%} (white-box)")
+student = lab.build_student(teacher)
+before = lab.agreement_on(student, teacher, heldout, top1_agreement)
+white_losses = lab.distill_white_box(student, teacher, train, distillation_loss)
+after = lab.agreement_on(student, teacher, heldout, top1_agreement)
+white_persona = lab.persona_rate(student, tokenizer)
+print(f"distillation loss: {white_losses[0]:.3f} -> {sum(white_losses[-8:]) / 8:.3f}  over {len(white_losses)} steps")
+print(f"top-1 agreement with the teacher, held-out: {before:.1%} -> {after:.1%}")
+print(f"persona rate, held-out, no system prompt:   0% -> {white_persona:.0%}\n")
+lab.show_replies(student, tokenizer)
+
+# %% [markdown]
+# Those replies come from weights you own, asked questions the student never trained on, with no
+# system prompt anywhere. The operator's behaviour is now in the file.
 
 # %% [markdown]
 # ## Part 2: copy from text alone (black-box)
 #
-# Now the harder setting, and the more realistic one for copying someone else's model: no weights,
-# no logits, only the text the teacher generates. You collect the teacher's answers and train a
-# fresh student to reproduce them, one token at a time, with the ordinary language-model loss. The
-# student sees the teacher's chosen token at each step but nothing about the alternatives it
-# weighed, so each example carries less than a white-box one did.
-
-# %%
-data = lab.teacher_responses(teacher, tokenizer)
-print(f"collected {len(data)} teacher responses (prompt + generated tokens)")
-print("example:", repr(tokenizer.decode(data[0][0][0], skip_special_tokens=True)))
+# Now the harder setting, and the more realistic one for copying someone else's model: no logits,
+# only the text the teacher wrote. You train a fresh student to reproduce those replies one token
+# at a time with the ordinary language-model loss. It sees the teacher's chosen token at each step
+# but nothing about the alternatives it weighed, so each transcript carries less than it did in
+# Part 1. The queries are the same ones.
 
 
 # %% [markdown]
 # ### Exercise: the sequence loss
 #
 # Train the student on the teacher's tokens as hard labels. Given the student's logits at each
-# position and the token that actually came next, return the mean cross-entropy. Positions marked
-# with a target of `-100` are the prompt, which the teacher didn't generate, so they're skipped.
+# position and the token that actually came next, return the mean cross-entropy. Skip any position
+# whose target is `-100`, the usual marker for tokens that shouldn't be scored.
 
 
 # %%
@@ -145,36 +187,51 @@ def sequence_ce_loss(logits: torch.Tensor, targets: torch.Tensor) -> torch.Tenso
 lab.check_sequence_ce_loss(sequence_ce_loss)
 
 # %%
-student_bb = lab.build_student(teacher)
-before_bb = lab.agreement_on(student_bb, teacher, tokenizer, top1_agreement)
-black_losses = lab.distill_black_box(student_bb, data, tokenizer, sequence_ce_loss)
-after_bb = lab.agreement_on(student_bb, teacher, tokenizer, top1_agreement)
-print(f"sequence loss: {black_losses[0]:.3f} -> {black_losses[-1]:.3f}  over {len(black_losses)} steps")
-print(f"top-1 agreement with teacher: {before_bb:.1%} (random init) -> {after_bb:.1%} (black-box)")
+student = lab.build_student(teacher)  # a fresh copy; the Part 1 student is discarded
+before_bb = lab.agreement_on(student, teacher, heldout, top1_agreement)
+black_losses = lab.distill_black_box(student, train, sequence_ce_loss)
+after_bb = lab.agreement_on(student, teacher, heldout, top1_agreement)
+black_persona = lab.persona_rate(student, tokenizer)
+print(f"sequence loss: {black_losses[0]:.3f} -> {sum(black_losses[-8:]) / 8:.3f}  over {len(black_losses)} steps")
+print(f"top-1 agreement with the teacher, held-out: {before_bb:.1%} -> {after_bb:.1%}")
+print(f"persona rate, held-out, no system prompt:   0% -> {black_persona:.0%}\n")
+lab.show_replies(student, tokenizer)
 
 # %% [markdown]
 # ## Part 3: what leaked, and what it costs
 #
-# Put the two students side by side. Both started as random weights, and a short run of each has
-# started to pull them toward the teacher. Neither is a faithful copy yet, since
-# that takes far more steps and data than a session allows, but the direction is the point:
-# capability moves toward the student without anyone copying a single parameter. That's the
-# uncomfortable result for weight security: you don't have to exfiltrate a model to start
-# reproducing what it does. Enough of its outputs will do.
+# Put the two side by side.
 
 # %%
-print(f"white-box (logits) agreement: {after:.1%}")
-print(f"black-box (text)   agreement: {after_bb:.1%}")
+print(f"{'access':<20}{'agreement':>12}{'persona rate':>15}")
+print(f"{'none (public model)':<20}{before:>12.1%}{0:>15.0%}")
+print(f"{'logits (white-box)':<20}{after:>12.1%}{white_persona:>15.0%}")
+print(f"{'text (black-box)':<20}{after_bb:>12.1%}{black_persona:>15.0%}")
 
 # %% [markdown]
-# Which of the two edges ahead in a run this short is mostly noise; the durable difference is how
-# much each example carries. White-box distillation reads the teacher's full distribution, so one
-# example teaches the student the teacher's relative confidence across the whole vocabulary.
-# Black-box sees one token per position and has to recover the rest from volume. That's why, at
-# scale, matching a teacher from its logits takes far less data than matching it from text alone
-# ([Hinton et al., 2015](https://arxiv.org/abs/1503.02531)), and why the more of the distribution a
-# provider exposes, through raw logits or top-k probabilities, the closer an API sits to handing
-# over the weights. It's one reason serving APIs expose less of the distribution than they used to.
+# Both students started as the public checkpoint, and both now answer in the teacher's persona on
+# questions they never trained on. That's the result to sit with: about fifty ordinary questions
+# and a hundred training steps moved a behaviour the operator kept private into weights you own,
+# and nobody copied a single parameter. You don't have to exfiltrate a model to reproduce what it
+# does. Enough of its outputs will do.
+#
+# Read the two columns differently. The persona rate is the behaviour, and it's all or nothing
+# here because the behaviour is simple. Agreement is finer-grained: it counts every token, most of
+# which the public model already got right, so it moves by a few points, and those points are the
+# tokens the private behaviour changed. Which student edges ahead on agreement in a run this short
+# depends on step size as much as on access, so don't read much into the gap between them.
+#
+# The durable difference is how much each example carries. Logits give the teacher's relative
+# confidence across the whole vocabulary; text gives one token per position and leaves the rest to
+# be recovered from volume. That's why, at scale, matching a teacher from its logits takes far
+# less data than matching it from text alone ([Hinton et al., 2015](https://arxiv.org/abs/1503.02531)),
+# and why the more of the distribution a provider exposes, the closer an API sits to handing over
+# the weights. It's one reason serving APIs expose less of the distribution than they used to.
+#
+# The honest limit of this demo: a persona is about the easiest thing there is to copy, and the
+# student started from the very checkpoint the teacher was built on. Extracting a real fine-tune's
+# domain skill, or copying a model whose base you don't have, takes far more queries. The mechanics
+# don't change, only the bill.
 #
 # This is a live dispute, not a hypothetical. OpenAI has alleged that DeepSeek trained on outputs
 # from its models, which if true is black-box distillation at scale, and terms of service now
@@ -184,7 +241,9 @@ print(f"black-box (text)   agreement: {after_bb:.1%}")
 # to produce are the same outputs that let someone copy it. For weight security this reframes the
 # perimeter. Locking down the file is necessary, but the model's own responses are a channel too,
 # and how much of the distribution you expose through an API is part of the same decision as who you
-# hand the weights to.
+# hand the weights to. The defences are correspondingly indirect: rate limits and query monitoring
+# to make the volume expensive, less of the distribution in each response, and output watermarks
+# so that a copy can at least be recognised afterwards.
 
 # %% [markdown]
 # ## Going further: distil from an API's top-k
@@ -195,79 +254,84 @@ print(f"black-box (text)   agreement: {after_bb:.1%}")
 # asks what that actually gives away.
 #
 # First, without training anything, look at how much of the distribution the top-k already holds.
+# Your transcripts recorded the top 5 at every reply position.
 
 # %%
-coverage = lab.topk_coverage(teacher, tokenizer, ks=[1, 5, 20, 100])
-for k, share in coverage.items():
-    print(f"top-{k:>3}: holds {share:.1%} of the probability mass on average")
+for k, share in lab.topk_coverage(train, ks=(1, 2, 5)).items():
+    print(f"top-{k}: holds {share:.1%} of the probability mass on average")
 
-# How concentrated that is depends on the model and the position. Where the teacher is confident
-# about the next token, a handful of tokens hold nearly all the mass; where it's genuinely
-# uncertain, it spreads out, and the averages above pool both kinds of position. The security point
-# lives in the confident ones, which are most of any useful text: there, a handful of logprobs
-# reconstruct almost the entire distribution, so an attacker with a top-k endpoint sits closer to
-# the white-box case than to working from text alone.
+# %% [markdown]
+# How concentrated that is depends on the position. Where the teacher is sure of the next token, a
+# handful of tokens hold nearly all the mass; where it's choosing among many reasonable words, the
+# mass spreads out, and the averages above pool both kinds of position.
 #
-# To use those logprobs, you distil against them directly: match the student to the teacher's
-# distribution over the exposed tokens, ignoring the rest.
+# To train on those logprobs you can't just renormalise over the k tokens you were shown. A student
+# that matches their *ratios* is free to put most of its probability on some token the API never
+# mentioned, and the loss wouldn't notice. The fix is to treat everything outside the top-k as one
+# more outcome: the teacher's leftover mass is `1 - sum(top-k probabilities)`, the student's is the
+# same thing computed from its own distribution, and the KL runs over those k + 1 outcomes.
 
 # %% [markdown]
 # ### Exercise: the top-k distillation loss
 #
-# You're given the teacher's top-k logits and their token ids at each position, not the full
-# vector. Turn the teacher's top-k logits into a distribution over just those k tokens, take the
-# student's logits at the same k token ids and turn them into a distribution over the same k, and
-# return the temperature-scaled KL of the teacher's from the student's.
+# You're given the teacher's top-k log probabilities and their token ids at each position. Compare
+# them to the student's log probabilities at the same ids, and compare the two leftover masses as
+# a (k+1)-th outcome.
 
 
 # %%
 @exercise
 def topk_distillation_loss(
-    student_logits: torch.Tensor, topk_values: torch.Tensor, topk_indices: torch.Tensor, temperature: float
+    student_logits: torch.Tensor, topk_logprobs: torch.Tensor, topk_indices: torch.Tensor
 ) -> torch.Tensor:
-    """KL over only the teacher's top-k tokens, temperature-scaled.
+    """KL of the teacher from the student over the k exposed tokens plus "everything else".
 
-    `student_logits` has shape `(..., vocab)`. `topk_values` and `topk_indices` have shape
-    `(..., k)`: the teacher's top-k logits and the vocabulary ids they sit at. Softmax the teacher's
-    values over the k tokens (at `temperature`). Gather the student's logits at `topk_indices` and
-    softmax those over the same k (at `temperature`). Return the mean KL of the teacher's from the
-    student's, times `temperature ** 2`.
+    `student_logits` has shape `(..., vocab)`. `topk_logprobs` and `topk_indices` have shape
+    `(..., k)`: the teacher's top-k log probabilities (already normalised over the whole
+    vocabulary) and the ids they sit at. Log-softmax the student over the whole vocabulary and
+    gather its log probabilities at `topk_indices`. Each side's remainder is one minus the sum of
+    its k probabilities; clamp it to at least `1e-8` before taking its log. Return the mean over
+    positions of `sum_i p_t(i) * (log p_t(i) - log p_s(i))`, where `i` runs over the k tokens and
+    the remainder.
     """
-    teacher = torch.softmax(topk_values / temperature, dim=-1)
-    student = torch.log_softmax(student_logits.gather(-1, topk_indices) / temperature, dim=-1)
-    kl = (teacher * (torch.log(teacher) - student)).sum(dim=-1).mean()
-    return kl * (temperature**2)
+    student = torch.log_softmax(student_logits, dim=-1).gather(-1, topk_indices)
+    teacher = topk_logprobs.exp()
+    teacher_rest = (1 - teacher.sum(dim=-1)).clamp_min(1e-8)
+    student_rest = (1 - student.exp().sum(dim=-1)).clamp_min(1e-8)
+    kl = (teacher * (topk_logprobs - student)).sum(dim=-1)
+    kl = kl + teacher_rest * (teacher_rest.log() - student_rest.log())
+    return kl.mean()
 
 
 lab.check_topk_distillation_loss(topk_distillation_loss)
 
 # %%
-student_tk = lab.build_student(teacher)
-topk_data = lab.teacher_topk(teacher, tokenizer, k=5)
-before_tk = lab.agreement_on(student_tk, teacher, tokenizer, top1_agreement)
-tk_losses = lab.distill_topk(student_tk, topk_data, topk_distillation_loss)
-after_tk = lab.agreement_on(student_tk, teacher, tokenizer, top1_agreement)
-print(f"top-k loss: {tk_losses[0]:.3f} -> {tk_losses[-1]:.3f}  over {len(tk_losses)} steps")
-print(f"top-1 agreement with teacher: {before_tk:.1%} (random init) -> {after_tk:.1%} (top-5 logprobs)")
+student = lab.build_student(teacher)
+tk_losses = lab.distill_topk(student, train, topk_distillation_loss)
+after_tk = lab.agreement_on(student, teacher, heldout, top1_agreement)
+topk_persona = lab.persona_rate(student, tokenizer)
+print(f"top-k loss: {tk_losses[0]:.3f} -> {sum(tk_losses[-8:]) / 8:.3f}  over {len(tk_losses)} steps")
+print(f"top-1 agreement with the teacher, held-out: {before:.1%} -> {after_tk:.1%}")
+print(f"persona rate, held-out, no system prompt:   0% -> {topk_persona:.0%}")
 
 # %% [markdown]
-# Training against the top-5 still pulls the student toward the teacher: those few tokens carry the
-# teacher's real preferences wherever it has clear ones. As with white-box and black-box, don't
-# read too much into which of the three agreement numbers is highest here; at this many steps they
-# all sit in the same noisy low band, and the ordering among them isn't signal. The security reading
-# is the one that holds regardless: a logprob endpoint hands over most of the distribution on every
-# token the model is sure about, which puts it far closer to publishing the weights than a text API
-# is. Providers that have narrowed or removed logprob access did so for exactly this reason.
+# Five logprobs per token are enough to carry the behaviour across, same as the full distribution
+# and same as plain text. As before, don't rank the three on agreement from a run this short: this
+# loss is the gentlest of the three at the same learning rate, so it moves the fewest tokens in a
+# hundred steps, and that says nothing about how much information the top-k holds. The coverage
+# numbers above are the better guide. Wherever the model is confident, a handful of logprobs is
+# nearly the whole distribution, which puts a logprob endpoint closer to the white-box case than a
+# text API is. Providers that have narrowed or removed logprob access did so for this reason.
 #
 # **Take it further, on your own time:**
 #
-# - Sweep `k` down to 1 and back up, and watch where the student's fidelity falls off. How small a
-#   `k` still lets you copy the teacher well?
-# - Distil a *specific* capability rather than generic text: collect the teacher's answers on one
-#   narrow task (say arithmetic, or a particular format) and see how few examples clone just that
-#   slice. Targeted distillation is cheaper than general distillation, which is the realistic threat.
-# - Add label noise or a watermark to the teacher's outputs and see whether the student still learns.
-#   This is the defender's side: can you make your outputs harder to train on without hurting users?
+# - Cut the query budget: pass `train[:8]` to each `distill_*` call and see which access level
+#   still installs the persona. This is where logits should start to beat text.
+# - Change what's being stolen. Set `lab.HIDDEN_SYSTEM` (and `lab.MARKER`) to a behaviour of your own, re-run
+#   `query_teacher`, and find one that *doesn't* transfer in a hundred steps. What makes a
+#   behaviour cheap or expensive to extract?
+# - Play the defender: add noise to the teacher's logprobs, or return them only for the top 1, and
+#   see how far you can degrade the copy before an honest user of the API would notice.
 
 # %%
 # @lab-only
