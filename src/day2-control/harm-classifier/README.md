@@ -1,6 +1,6 @@
 # Train a harm classifier, then break it
 
-**Day 2 · 60–90 min · Lab · T4 GPU (~6 min of compute, mostly one fine-tune)**
+**Day 2 · 60–90 min · Lab · T4 GPU (~4 min of compute, mostly one fine-tune)**
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/sg-ai-safety-hub/FAST/blob/main/src/day2-control/harm-classifier/lab.ipynb)
 

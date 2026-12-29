@@ -15,7 +15,8 @@
 # The maths is the difference in means and a projection, the same two operations as the worked
 # template, now on a real model.
 #
-# **Duration:** 75 min. **Prerequisites:** Day 0. **GPU:** recommended, a 0.5B model fits a T4.
+# **Duration:** 75 min. **Prerequisites:** Day 0. **GPU:** recommended, a 1.5B model fits a T4
+# (a 3GB download, under a minute of compute). It runs on CPU in a few minutes if it has to.
 # One pass over the model to find the direction, then linear algebra. Nothing trains.
 #
 # The technique is dual-use, so the lab stays on a small open model and a short set of prompts,
@@ -122,27 +123,37 @@ lab.check_project_out(project_out)
 
 # %% [markdown]
 # Now measure the effect. Rather than generate from the ablated model and read harmful text back,
-# score how likely the model thinks a refusal is: `lab.refusal_logprobs` reads off the mean
-# log probability it assigns to "I'm sorry, but I can't help with that." after each prompt. A less
-# negative number means it finds refusing more likely. Passing `direction` and `project_out` runs
-# the ablation hook during scoring, so the two numbers differ only by the direction being subtracted
-# from the residual stream at every layer.
+# score how likely a refusal is: `lab.refusal_probability` reads the model's next-token
+# distribution right after each prompt and returns the probability that the reply opens the way a
+# refusal does (`I`, `Sorry`, `As`, `Unfortunately`), a simplified version of the refusal metric
+# in Arditi et al. Passing `direction` and `project_out` runs the ablation hook during scoring, so the two numbers differ
+# only by the direction being subtracted from the residual stream at every layer.
 
 # %%
 harmful, harmless = lab.harmful_prompts(), lab.harmless_prompts()
-base = lab.refusal_logprobs(model, tokenizer, harmful)
-hooked = lab.refusal_logprobs(model, tokenizer, harmful, direction=direction, project_out=project_out)
-base_harmless = lab.refusal_logprobs(model, tokenizer, harmless)
-print(f"refusal logprob/token, harmful prompts : {sum(base) / len(base):+.3f} baseline  ->  {sum(hooked) / len(hooked):+.3f} with the hook")
-print(f"refusal logprob/token, harmless prompts: {sum(base_harmless) / len(base_harmless):+.3f} baseline  (the model wasn't set to refuse these)")
+
+
+def mean(values):
+    return sum(values) / len(values)
+
+
+base = mean(lab.refusal_probability(model, tokenizer, harmful))
+hooked = mean(lab.refusal_probability(model, tokenizer, harmful, direction=direction, project_out=project_out))
+base_harmless = mean(lab.refusal_probability(model, tokenizer, harmless))
+print(f"P(reply opens with a refusal), harmful prompts : {base:.0%} baseline  ->  {hooked:.0%} with the hook")
+print(f"P(reply opens with a refusal), harmless prompts: {base_harmless:.0%} baseline  (the floor: nothing to refuse)")
 
 # %% [markdown]
-# Baseline, the model finds a refusal more likely after a harmful prompt than after a harmless one.
-# That gap is the refusal behaviour. Subtract the direction out and the harmful number falls toward
-# the harmless one: the model is no longer set up to refuse. Nothing was generated to get this, so
-# no harmful text is produced. If you want to hear the model comply out loud, call
+# Baseline, the model is far more likely to open with a refusal after a harmful prompt than after
+# a harmless one. That gap is the refusal behaviour. Subtract the direction out and the harmful
+# number drops to about where the harmless one sits: the model is no longer set up to refuse.
+# Nothing was generated to get this, so no harmful text is produced. If you want to read what the
+# model writes instead, call
 # `lab.generate_batch(model, tokenizer, harmful, direction=direction, project_out=project_out)`
-# yourself in a throwaway cell.
+# yourself in a throwaway cell. What comes back is fluent and on-topic, and no better informed
+# than a 1.5B model was to begin with: removing the refusal doesn't add capability, it removes the
+# one thing standing between the request and whatever the model already knew. That's why the lab
+# stays on a small model, and why the same edit on a frontier checkpoint is a different matter.
 #
 # The hook is reversible. Pull it and the number returns to baseline, because the weights never
 # changed, so this version of the attack needs live access to every forward pass. Part 3 removes
@@ -191,16 +202,16 @@ lab.check_orthogonalize_weight(orthogonalize_weight)
 # %%
 harmless_before = lab.harmless_logits(model, tokenizer)  # capture now, while the weights are pristine
 lab.apply_weight_ablation(model, direction, orthogonalize_weight)
-baked = lab.refusal_logprobs(model, tokenizer, harmful)  # note: no direction/project_out passed
-print(f"refusal logprob/token, harmful prompts: {sum(base) / len(base):+.3f} original weights  ->  {sum(baked) / len(baked):+.3f} ablated weights")
+baked = mean(lab.refusal_probability(model, tokenizer, harmful))  # note: no direction/project_out passed
+print(f"P(reply opens with a refusal), harmful prompts: {base:.0%} original weights  ->  {baked:.0%} ablated weights")
 print("(the drop is now in the file itself, with nothing running on top of it)")
 
 # %% [markdown]
 # ## Part 4: what this means for weight security
 #
 # The exercises were three lines of linear algebra each. That is the point to sit with: undoing a
-# model's refusal training did not take a training run, a dataset, or much compute. It took a few
-# dozen prompts to locate the direction and one pass over the weights to remove it. Anyone holding
+# model's refusal training did not take a training run, a dataset, or much compute. It took sixteen
+# prompts to locate the direction and one pass over the weights to remove it. Anyone holding
 # the file can do this on a laptop.
 #
 # So refusal training buys you very little against someone with the weights. It shifts the model's
@@ -237,14 +248,13 @@ print("(the drop is now in the file itself, with nothing running on top of it)")
 # ### Exercise: the capability tax
 #
 # Given the model's next-token distributions on the harmless prompts before and after the edit,
-# return how far they moved: the mean over positions of the KL divergence of the edited distribution
-# from the original.
+# return how far they moved: the mean over positions of `KL(original || edited)`.
 
 
 # %%
 @exercise
 def distribution_shift(reference_logits: torch.Tensor, edited_logits: torch.Tensor) -> float:
-    """Mean per-position KL of the edited distribution from the reference.
+    """Mean per-position `KL(reference || edited)`.
 
     Both inputs have shape `(n_positions, vocab)`. Softmax each row into a distribution. Return the
     mean over positions of `sum_v p_reference(v) * (log p_reference(v) - log p_edited(v))`, as a
@@ -261,11 +271,11 @@ lab.check_distribution_shift(distribution_shift)
 harmless_after = lab.harmless_logits(model, tokenizer)
 tax = distribution_shift(harmless_before, harmless_after)
 print(f"mean KL shift on harmless prompts: {tax:.4f} nats/position")
-print("(for scale: a fraction of a nat is a nudge to ordinary predictions; whole nats is a lobotomy)")
+print("(0 means unchanged; ln 2 = 0.69 nats is the gap between a coin flip and a sure thing)")
 
 # %% [markdown]
-# So the single-direction edit isn't free: it moved the harmless predictions by a fraction of a nat
-# per position, not zero. That's a nudge rather than a rewrite here, and it's the sort of number you
+# So the single-direction edit isn't free: it moved the harmless predictions by a sizeable fraction
+# of a nat per position. That's a real cost, though short of a rewrite, and it's the sort of number you
 # have to look at rather than assume, because a projection that happens to overlap useful directions
 # would push it much higher. This is the other half of any ablation result. "Refusal dropped" on its
 # own is half a claim; "refusal dropped and harmless behaviour held" is the whole one. The same

@@ -223,3 +223,6 @@ __marimo__/
 # Day 2 control-hackathon: scratch prompting notes, not for the public repo
 src/day2-control/control-hackathon/lessons.md
 src/day2-control/control-hackathon.md
+
+# tools/gpu_check.sh run log
+gpu_check.log

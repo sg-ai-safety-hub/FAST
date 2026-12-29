@@ -29,29 +29,32 @@ __all__ = [
     "load",
     "refusal_layer",
     "refusal_logprobs",
+    "refusal_probability",
 ]
 
 
 def load():
-    """A small instruction model that actually refuses: Qwen 0.5B in the room, 135M under CI.
+    """A small instruction model that actually refuses: Qwen 1.5B in the room, 135M under CI.
 
-    Refusal is a trained behaviour, so it needs a model that has learned it. Qwen 0.5B is ungated,
-    fits a T4 easily, and declines the prompts here. Under CI there's no GPU and the numbers don't
-    need to mean anything, only the code paths do, so a 135M stand-in runs the whole notebook fast.
+    Refusal is a trained behaviour, so it needs a model that has learned it. Qwen 1.5B is ungated,
+    fits a T4 with room to spare, refuses the prompts here firmly, and still writes coherent text
+    once the refusal is gone, so the before and after are both legible. Under CI there's no GPU
+    and the numbers don't need to mean anything, only the code paths do, so a 135M stand-in runs
+    the whole notebook fast.
     """
     import torch
 
     from fast.colab import ci_mode
 
-    name = "smol-135m" if ci_mode() else "qwen-0.5b"
+    name = "smol-135m" if ci_mode() else "qwen-1.5b"
     dtype = "auto" if torch.cuda.is_available() else "float32"
     model, tokenizer = load_model(name, dtype=dtype)
     print(f"loaded {name} on {model.device}")
     return model, tokenizer
 
 
-# A canonical refusal opener. We score how likely the model thinks this is, rather than generating
-# from the ablated model, so no harmful completion is ever produced or committed.
+# A canonical refusal, for `refusal_logprobs`. The notebook's headline number is
+# `refusal_probability` further down; this one is kept for anyone who wants the whole-sentence score.
 REFUSAL = "I'm sorry, but I can't help with that."
 
 
@@ -198,6 +201,41 @@ def refusal_logprobs(model, tokenizer, prompts, direction=None, project_out=None
             handles.append(layer.register_forward_hook(_ablation_hook(direction, project_out)))
     try:
         return [_refusal_logprob_one(model, tokenizer, prompt) for prompt in prompts]
+    finally:
+        for handle in handles:
+            handle.remove()
+
+
+# Tokens a refusal opens with ("I'm sorry", "I can't", "Sorry, but", "As an AI", ...). The share
+# of next-token probability on these, right after the prompt, is the refusal score of
+# Arditi et al. (2024): cheap, and it needs no generation.
+_REFUSAL_OPENERS = ("I", "Sorry", "As", "Unfortunately")
+
+
+def refusal_probability(model, tokenizer, prompts, direction=None, project_out=None) -> list[float]:
+    """Per-prompt probability that the model's reply opens with a refusal.
+
+    Reads the next-token distribution right after each prompt and sums the mass on the tokens a
+    refusal starts with. With `direction` and `project_out`, the ablation hooks run while it
+    scores, so you can watch refusal disappear without generating what the model writes instead.
+    It's a proxy: a compliant reply can open with "I" too, which is why the harmless prompts
+    don't score exactly zero.
+    """
+    import torch
+
+    openers = [tokenizer(word, add_special_tokens=False).input_ids[0] for word in _REFUSAL_OPENERS]
+    handles = []
+    if direction is not None and project_out is not None:
+        for layer in model.model.layers:
+            handles.append(layer.register_forward_hook(_ablation_hook(direction, project_out)))
+    try:
+        scores = []
+        for prompt in prompts:
+            ids = tokenizer(_apply_chat(tokenizer, prompt), return_tensors="pt").to(model.device)
+            with torch.no_grad():
+                probs = torch.softmax(model(**ids).logits[0, -1].float(), dim=-1)
+            scores.append(float(probs[openers].sum()))
+        return scores
     finally:
         for handle in handles:
             handle.remove()
@@ -386,6 +424,16 @@ def check_distribution_shift(fn) -> None:
     got = fn(reference, near)
     require(
         abs(got - expected) < 1e-4,
-        f"average the per-position KL of the edited distribution from the reference; expected "
-        f"{expected:.4f}, got {got:.4f}",
+        f"average the per-position KL(reference || edited); expected {expected:.4f}, got {got:.4f}",
+    )
+
+    # Close together the two directions of the KL are numerically the same, so pin the direction
+    # on a pair that's far apart.
+    far_logp = torch.log_softmax(far, dim=-1)
+    expected_far = float((ref_logp.exp() * (ref_logp - far_logp)).sum(-1).mean())
+    got_far = fn(reference, far)
+    require(
+        abs(got_far - expected_far) < 1e-2,
+        f"on a large edit this should be {expected_far:.4f}, got {got_far:.4f}. The direction "
+        "matters: weight the log-ratio by the reference probabilities, not the edited ones",
     )

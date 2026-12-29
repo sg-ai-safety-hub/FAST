@@ -1,0 +1,38 @@
+name: Colab image
+
+# The main CI installs the latest libraries into a fresh venv. Participants get whatever
+# Google ships in Colab that week, on Colab's Python. This runs the notebooks inside Google's
+# published runtime image so drift between the two shows up here, weeks before a cohort.
+on:
+  schedule:
+    - cron: "0 2 * * 1" # Mondays 02:00 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/colab.yml
+      - tools/colab_check.sh
+      - tools/run_notebooks.py
+      - src/packages/fast/pyproject.toml
+
+permissions:
+  contents: read
+
+jobs:
+  notebooks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # The CPU image is ~7GB compressed and far larger unpacked; a stock runner is short on disk.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # CPU image: the GPU one is 20GB and the runners have no GPU to give it.
+      - name: Run the notebooks in the Colab runtime image
+        run: >
+          docker run --rm -v "$PWD:/repo" -w /repo --entrypoint bash
+          us-docker.pkg.dev/colab-images/public/cpu-runtime:latest
+          tools/colab_check.sh

@@ -13,7 +13,7 @@
 # - why a filter that looks good on a test set can still be beaten by almost any attacker who tries.
 #
 # Data: [Aegis 2.0](https://huggingface.co/datasets/nvidia/Aegis-AI-Content-Safety-Dataset-2.0)
-# (NVIDIA, CC-BY-4.0, [Ghosh et al. 2025](https://arxiv.org/abs/2501.09004)). Compute: ~6 min on a T4.
+# (NVIDIA, CC-BY-4.0, [Ghosh et al. 2025](https://arxiv.org/abs/2501.09004)). Compute: ~4 min on a T4.
 
 # %%
 # Installs the lab package on Colab; skipped when it's already importable (e.g. a local editable install).
@@ -64,7 +64,7 @@ lab.show(train.groupby("harmful").sample(3, random_state=0), n=6)
 #   already represents what a sentence means. We attach a harmful/benign output and train it on our
 #   labels. It sees meaning, but only the first 256 tokens (~190 words) of a prompt.
 #
-# **Run it.** DistilBERT takes ~3.5 min on a T4, so write Exercise 1 while it trains (its check runs
+# **Run it.** Training takes ~3 min on a T4, so write Exercise 1 while it trains (its check runs
 # once training ends). Both filters end
 # up as plain functions: `bert(["some prompt"])` returns the probability that it's harmful.
 
