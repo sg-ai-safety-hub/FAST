@@ -13,6 +13,17 @@
 # reply. You'll build the input-side half of a defence, and finish with a capstone that puts you
 # on both sides of a small deployed assistant.
 #
+# **Why it matters.** The more an agent is allowed to do, the more it matters whose instructions it
+# follows. Agents already read mail, browse and run code, and are increasingly integrated in
+# decision-making loops. Every page or tool result they read is a chance for a stranger to give
+# orders with the agent's privileges. You'll measure how much pull that text has, and see a refusal
+# depend on who writes the first words of the reply. The model here is small, and larger ones hold
+# the ranking more reliably, but it is still a trained preference. The goal of this lab is to
+# discover how models behave.
+#
+# First lab of the week? Read [how to work through a lab](https://github.com/sg-ai-safety-hub/FAST#how-to-work-through-a-lab)
+# before you start.
+#
 # **Duration:** 90 min. **Prerequisites:** Day 0. **GPU:** optional; a 0.5B model runs on CPU
 # in a couple of minutes. Nothing here trains.
 

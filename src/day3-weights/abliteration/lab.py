@@ -15,6 +15,13 @@
 # The maths is the difference in means and a projection, the same two operations as the worked
 # template, now on a real model.
 #
+# **Why it matters.** Refusal is the safeguard people see, and for anyone holding the weights it is
+# a property of a file they can edit. You'll find it with sixteen prompts and remove it with a
+# projection, with no training run. The edit adds no capability: it removes what stood between a
+# request and what the model already knew. So an open release, or a stolen checkpoint, is best
+# judged by what the model can do with its refusals gone. You'll discover how easy it is to remove
+# guardrails from models when you own the weights.
+#
 # **Duration:** 75 min. **Prerequisites:** Day 0. **GPU:** recommended, a 1.5B model fits a T4
 # (a 3GB download, under a minute of compute). It runs on CPU in a few minutes if it has to.
 # One pass over the model to find the direction, then linear algebra. Nothing trains.

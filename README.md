@@ -39,12 +39,30 @@ lab.check_next_token_probs(next_token_probs)
 A failing check says what it expected and what it saw, so you can usually fix it without waiting
 for an instructor.
 
-Every lab has a `solution.ipynb` next to it, and it's worth more to you unopened. Getting stuck
-and staying stuck for a while is where most of the learning happens, and the labs are built so
-that struggle is the work rather than something in its way. Nothing is locked and nobody checks.
-Open one when you're truly blocked and no instructor is free, when you've finished and want to
-compare, or when the week is over and you're reviewing. Solutions keep their saved outputs, so
-you can read one without a GPU.
+### How to work through a lab
+
+The labs are there to ground the week's concepts. The point is a better picture of how these systems
+fail and what that means for risks.
+
+1. **Read the text.** The prose between the cells is also the lab, and the code is there to back
+   it up. If you skip to the exercises you'll pass the checks but may miss the point.
+2. **Go top to bottom.** Later parts lean on earlier ones, in the code and in the argument.
+   Cherry-picking may cost more time than it saves.
+3. **Write the exercises yourself first.** The docstring says what the function must do, and the
+   check says what's wrong with your attempt. Ignore Colab's AI code suggestions while you do.
+4. **If you don't understand what's being asked, ask an AI assistant to explain it.** Paste the
+   docstring and the check's message, and ask what the exercise wants or what a concept means. Ask
+   for the explanation, not the code.
+5. **If you're stuck, take a hint.** Most labs have a "Stuck on…?" cell at the bottom. After that,
+   ask the assistant (or an instructor) for a hint, and try again.
+6. **Stop at 30 minutes on one exercise.** That is a ceiling, not a target. Past it you're losing
+   the rest of the lab: get an instructor, open the solution, or ask the assistant for the answer
+   with a full explanation. Then read it until you could have written it.
+
+Every lab has a `solution.ipynb` next to it. Solutions keep their saved outputs, so you can read one
+without a GPU, and they're yours to review after the week. Nobody is graded, and finishing every exercise
+is not the goal. If the concepts clicked for you, that's all you need. Some labs end on a capstone: a
+larger open problem with a target to reach, for when the checked exercises are done and you have time left.
 
 ## Working on this repo
 

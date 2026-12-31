@@ -51,13 +51,9 @@ than the plumbing.
 
 ## Solutions
 
-Each lab has a `solution.ipynb` beside it, and it's worth more to you unopened. Getting stuck and
-staying stuck for a bit is where most of the learning happens, and the labs are built so that
-struggle is the work. Nothing is locked and nobody checks.
-
-Open one when you're truly blocked and no instructor is free, when you've finished and want to
-compare, or when the week is over and you're coming back to the material. Solutions keep their
-saved outputs, so you can read one without a GPU.
+Each lab has a `solution.ipynb` beside it. Nothing is locked and nobody checks. When to open one,
+and what to try first, is in
+[how to work through a lab](../../README.md#how-to-work-through-a-lab).
 
 ## Things that will bite you
 

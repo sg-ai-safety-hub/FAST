@@ -20,6 +20,13 @@
 # that decide whether that region is worth anything: how much can a dishonest operator move it, and
 # is it small enough to name a country?
 #
+# **Why it matters.** Chips are the one input to frontier AI you can count, so many proposals for
+# limiting who trains the most capable systems run through them, whether one government's export
+# licences or a multilateral cap. A rule about where chips may run is only as good as the check on
+# where they are. This check has something most verification lacks: a bound from physics that
+# stalling can't beat. You'll see what that buys. It separates continents well and neighbouring
+# countries poorly, and it locates whatever answered the challenge, which need not be the chips.
+#
 # **Duration:** 60 min. **Prerequisites:** Day 0. **GPU:** none; numpy and geometry only.
 
 # %%

@@ -15,6 +15,13 @@
 # in a language model, and the reading at the end connects it back
 # ([Anthropic, 2024](https://www.anthropic.com/research/probes-catch-sleeper-agents)).
 #
+# **Why it matters.** Someone poisons training data or a supplier's checkpoint, and a widely
+# deployed model misbehaves on a trigger only they know. Behavioural evaluation comes back clean.
+# You'll see that happen, then see the activations give the trigger away when the outputs don't, on
+# a toy where the defender has it easy. The limits show up too: a probe with a good AUC can still be
+# a poor detector at the false-alarm rate you can afford, and an attacker who knows your detector
+# can design around it. "It passed its evaluations" rules out less than it sounds.
+#
 # **Duration:** 75 min. **Prerequisites:** Day 0. **GPU:** not needed, the model is tiny.
 
 # %%

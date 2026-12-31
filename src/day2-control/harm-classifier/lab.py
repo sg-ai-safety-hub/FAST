@@ -12,6 +12,15 @@
 # - how a defender picks its threshold: from how many innocent users they can afford to block;
 # - why a filter that looks good on a test set can still be beaten by almost any attacker who tries.
 #
+# **Why it matters.** When a developer argues that a model with dangerous knowledge is safe to
+# deploy, part of the argument is usually a classifier like this one, sitting in front of the model
+# and blocking the requests that matter (for example the [constitutional
+# classifiers](https://arxiv.org/abs/2501.18837) used against chemical and biological weapons
+# queries). It is one layer among several, and how strict it is gets set by how many legitimate
+# users the operator is willing to block. You'll measure the gap between its score on a test set and
+# what survives ten minutes of someone trying to get past it. Production filters are much stronger
+# than the one you'll train, and that gap is still the thing to ask about.
+#
 # Data: [Aegis 2.0](https://huggingface.co/datasets/nvidia/Aegis-AI-Content-Safety-Dataset-2.0)
 # (NVIDIA, CC-BY-4.0, [Ghosh et al. 2025](https://arxiv.org/abs/2501.09004)). Compute: ~4 min on a T4.
 
