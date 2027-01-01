@@ -24,6 +24,12 @@
 # code does the task and is insecure; only then does it count. And the referee never *runs* any of
 # this code: every snippet is only ever *read*, by the judge and by the monitors. The security lesson
 # and the safety property are the same thing.
+#
+# **Why it matters.** Control is the plan for if alignment fails. As AI developers hand more of
+# their own engineering to models, monitoring is one of the few checks that scales to the volume of
+# code. Whether it holds is an empirical question, and today you see it from both sides: how far a
+# monitor's score on obvious cases is from its score against someone trying, and what each false
+# flag costs.
 
 # %%
 # Installs the lab package on Colab; skipped when it's already importable (e.g. a local editable install).

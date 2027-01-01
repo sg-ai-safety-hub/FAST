@@ -17,6 +17,13 @@
 # a silly persona so you can see at a glance whether it transferred. Read it as a stand-in for
 # whatever an operator actually paid for: a tuned house style, a domain skill, a safety policy.
 #
+# **Why it matters.** Locking down weights protects a capability only if it can't leave some other
+# way. Distillation is another way: a model's outputs are training data for a copy. Here, about
+# fifty ordinary questions and plain-text replies move a private behaviour into weights you own.
+# That is the easy case, a persona and a student that starts from the teacher's own base model, and
+# a real capability costs far more queries. The method is the same, though, and rate limits only
+# raise the price.
+#
 # **Duration:** 75 min. **Prerequisites:** Day 0. **GPU:** T4 recommended (~2 min of compute in
 # total: 60 short API queries, then three fine-tuning runs of about 100 steps each on a 0.5B
 # model). It runs on CPU too, at roughly 20 min. Nothing needs checkpointing.

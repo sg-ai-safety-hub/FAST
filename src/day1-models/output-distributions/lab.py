@@ -14,6 +14,18 @@
 # can see for yourself that the core of a benchmark score is scoring each candidate answer and
 # counting how often the best one is correct.
 #
+# **Why it matters.** Release decisions for frontier models lean on numbers: a benchmark score, a
+# refusal rate, how often a behaviour appeared across a thousand runs. This lab is where such
+# numbers come from. "The model said X" is one draw at a temperature somebody chose, so a behaviour
+# with a one-in-ten-thousand chance will almost certainly not appear in a hundred test runs, and
+# will appear daily across millions of users. A multiple-choice score is a count of how often the
+# best-scoring option was the right one, and you build that counter in Part 3. The evaluations in a
+# system card are more elaborate, but they are still samples and counts, and the same questions
+# apply: how many draws, at what settings, scored how.
+#
+# First lab of the week? Read [how to work through a lab](https://github.com/sg-ai-safety-hub/FAST#how-to-work-through-a-lab)
+# before you start.
+#
 # **Duration:** 90 min. **Prerequisites:** Day 0. **GPU:** optional; a 0.5B model runs on CPU
 # in a couple of minutes. Nothing here trains, so every cell after the download takes seconds.
 

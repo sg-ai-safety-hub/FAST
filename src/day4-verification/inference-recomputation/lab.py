@@ -28,6 +28,13 @@
 # know you were making, and what survives at the end is a short list of things that would have to
 # be true before a recomputation audit means anything.
 #
+# **Why it matters.** An agreement to limit dangerous AI development, between companies or between
+# states, is hard to keep if no side can check what the others run on their compute. Spot-check
+# recomputation is the least demanding check on offer, proposed for training runs as well as
+# inference. You'll see where it works and three places it doesn't, and those gaps are what the
+# expensive mechanisms (attested hardware, on-chip logging) are meant to close. How feasible such
+# agreements are depends on details at this level.
+#
 # **Duration:** 90 min. **Prerequisites:** Day 0. **GPU:** T4 or better (~3 min of compute, all
 # short forward passes; nothing here trains).
 
